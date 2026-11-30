@@ -93,6 +93,8 @@ def live_origins(records):
         if previous:
             if fingerprint(previous) != signature:
                 raise SourceFileError("Hay evidencia contable contradictoria para un mismo origen. Revise los documentos antes de actualizar el acumulado.")
+            if (row["doctype"], row["document"]) != (previous["doctype"], previous["document"]):
+                previous.setdefault("mirrors", []).append({"doctype": row["doctype"], "document": row["document"]})
             continue
         identities[key] = row
         if physical:
@@ -119,7 +121,28 @@ def reference(row):
             "loan_number": row.get("loan_number") or row.get("source_loan_number")}
 
 
-def compare(records, previous_records, origins, file_hash):
+def _scope(row):
+    return str(row.get("event_date") or row.get("source_date"))[:7], row.get("source_account"), row.get("source_currency")
+
+
+def comparable_scopes(records, previous_records):
+    def bounds(rows):
+        dates = {}
+        for row in rows:
+            date = str(row.get("event_date"))[:10]
+            scope = _scope(row)
+            first, last = dates.get(scope, (date, date))
+            dates[scope] = min(first, date), max(last, date)
+        return dates
+
+    original = {fingerprint(row) for row in previous_records}
+    shared = {_scope(row) for row in records if fingerprint(row) in original}
+    current = bounds(records)
+    return {scope for scope, (first, last) in bounds(previous_records).items()
+            if all(scope) and scope in shared and current[scope][0] <= first and current[scope][1] >= last}
+
+
+def compare(records, previous_records, origins, file_hash, *, verified_scopes=None):
     existing, incoming, previous = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in origins:
         existing[fingerprint(row)].append(row)
@@ -127,6 +150,8 @@ def compare(records, previous_records, origins, file_hash):
         incoming[fingerprint(row)].append(row)
     for row in previous_records:
         previous[fingerprint(row)].append(row)
+    if verified_scopes is None:
+        verified_scopes = comparable_scopes(records, previous_records)
     kept, skipped, missing, issues = [], [], [], []
     for signature, rows in incoming.items():
         pool = existing[signature]
@@ -153,10 +178,17 @@ def compare(records, previous_records, origins, file_hash):
         # candidates for manual review. Never report manual cash without sources.
         count = max(min(len(rows), len(existing[signature])) - len(incoming[signature]), 0)
         for origin in existing[signature][-count:] if count else []:
-            reason = "No aparece en el nuevo acumulado. Posible anulación o cambio en el core; revisar manualmente. No se modificó el registro."
-            if len(existing[signature]) > 1:
-                reason += " Hay líneas idénticas: disminuyó su cantidad; este documento es un candidato, verifique cuál corresponde."
-            missing.append({**reference(origin), "reason": reason})
+            reason = "Confirme en el core que corresponde retirar este movimiento."
+            eligible = _scope(origin) in verified_scopes
+            if len(existing[signature]) > 1 and (incoming[signature] or len(existing[signature]) > len(rows)):
+                eligible = False
+                reason = "Hay líneas idénticas: este documento es un candidato. Identifique cuál se retiró en el core."
+            elif not eligible:
+                reason = "Verifique que ambos cortes cubran las mismas fechas, cuenta y moneda."
+            missing.append({**reference(origin), "reason": reason, "verified_scope": eligible,
+                "origin_name": origin.get("name"), "origin_key": origin["accounting_source_key"],
+                "signature": signature,
+                "mirrors": origin.get("mirrors", [])})
     return {"records": sorted(kept, key=lambda row: row["source_row"]), "already_imported": skipped,
             "missing_origins": missing, "issues": issues}
 

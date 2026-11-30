@@ -121,7 +121,8 @@ def _latest_month_sources(options, months):
         except (TypeError, ValueError):
             continue
         previous_options = configuration.get("options") or {}
-        if (previous_options.get("currency") != options["currency"]
+        if ("cumulative_import" in previous_options and not cint(previous_options["cumulative_import"])
+                or previous_options.get("currency") != options["currency"]
                 or clean_text(previous_options.get("employer")) != clean_text(options.get("employer"))):
             continue
         try:
@@ -286,6 +287,7 @@ def _summary(plan):
     groups = [{key: value for key, value in group.items() if key != "rows"} for group in plan["groups"]]
     return {
         "file_hash": plan.get("file_hash"),
+        "previous_file_hash": plan.get("previous_file_hash"),
         "cumulative_import": plan.get("cumulative_import", False),
         "previous_sources": plan.get("previous_sources", []),
         "months_without_previous": plan.get("months_without_previous", []),
@@ -401,6 +403,7 @@ def confirm_bulk_import(token):
     ensure_mutex()
     state = _state(token, for_update=True)
     _required_portfolio_snapshot(state["options"].get("portfolio_snapshot"))
+    _guard_absent_movements(state.get("summary", {}), "missing_origins_count")
     if state["status"] != "Vista previa" or state["summary"]["issues_count"]:
         frappe.throw(_("Primero genere una vista previa sin errores."))
     if state.get("draft_assignments", state["options"].get("employer_assignments", {})) != state["options"].get("employer_assignments", {}):
@@ -410,6 +413,11 @@ def confirm_bulk_import(token):
     state.update(status="En cola", phase="create")
     _enqueue(token, state)
     return {"token": token}
+
+
+def _guard_absent_movements(source, key):
+    if source.get(key):
+        frappe.throw(_("La actualización está bloqueada. Revise y retire los movimientos ausentes del acumulado y vuelva a analizar el archivo."))
 
 
 @frappe.whitelist()
@@ -471,6 +479,8 @@ def resume_bulk_import(token):
     ensure_mutex()
     state = _state(token, for_update=True)
     _required_portfolio_snapshot(state["options"].get("portfolio_snapshot"))
+    if state["phase"] == "create":
+        _guard_absent_movements(state.get("summary", {}), "missing_origins_count")
     if state["status"] not in {"Error", "En cola", "Procesando"}:
         frappe.throw(_("Esta carga no necesita reanudarse."))
     if state.get("job_id"):
@@ -628,8 +638,10 @@ def run_bulk_job(token, user, attempt=None):
         # DB locks release automatically on a killed worker; no hour-long orphan
         # Redis lease. Hold it through checkpoint + financial-record commit.
         checkpoint.lock_creation()
+        _guard_absent_movements(state.get("summary", {}), "missing_origins_count")
         if "total_blocks" not in state:
             plan = _plan(state["options"])
+            _guard_absent_movements(plan, "missing_origins")
             if plan["issues"] or _signature(plan) != state["signature"]:
                 frappe.throw(_("Los datos o las aplicaciones existentes cambiaron. Genere otra vista previa antes de importar; se conservarán las empresas seleccionadas."))
             source, content = _file(state["options"]["source_file"])

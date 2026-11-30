@@ -24,7 +24,7 @@ for (const view of ["list", "form"]) {
                 msgprint() { messages++; },
                 require() { throw new Error("Must not request a public asset"); },
                 ui: {
-                    form: {on(_doctype, value) { handlers = value; }},
+                    form: {on(doctype, value) { if (doctype === "CN Accounting Import") handlers = value; }},
                     Dialog: function () {
                         this.fields_dict = {result: {$wrapper: {on() {}}}};
                         this.set_secondary_action = () => {};

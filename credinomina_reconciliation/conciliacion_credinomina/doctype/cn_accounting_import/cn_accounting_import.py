@@ -224,6 +224,8 @@ class CNAccountingImport(Document):
 
     def validate(self):
         self._validate_bulk_scope()
+        from credinomina_reconciliation.accounting_cumulative_review import guard_withdrawn_rows
+        guard_withdrawn_rows(self)
         self._validate_employer_scope()
         self._validate_historical_periods()
         self._validate_duplicate_file()
@@ -579,6 +581,10 @@ def _load_source_movements(document, *, apply_default_period=False):
             from credinomina_reconciliation.accounting_origin_repair import assert_csv_origins
             assert_csv_origins(document, parsed)
         identify_lines(parsed, document.bulk_source_hash or file_hash)
+        from credinomina_reconciliation.accounting_cumulative_review import keep_active_rows
+        parsed = keep_active_rows(document, parsed)
+        if not parsed:
+            frappe.throw(_("Las filas de este archivo ya fueron retiradas desde la carga acumulada. Consulte los comentarios de la importación."))
         if not document.employer:
             frappe.throw(_("Seleccione la empresa antes de cargar los movimientos contables."))
         rows_by_snapshot = (_validate_bulk_reimport(document, parsed) if document.bulk_source_hash

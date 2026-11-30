@@ -8,7 +8,7 @@
   "field_order": [
     "import_tab", "coverage_section", "balance_summary_html", "source_section", "employer", "source_file", "source_column", "currency", "manual_fx_rate",
     "matching_section", "historical_backfill", "historical_period", "matching_column", "portfolio_snapshot",
-    "results_tab", "rows_section", "rows", "notes",
+    "results_tab", "rows_section", "rows", "notes", "withdrawn_accounting_rows",
     "audit_tab", "audit_section", "status", "imported_on", "audit_column", "imported_by", "bulk_event_date", "bulk_source_file", "recovery_html",
     "summary_section", "row_count", "matched_count", "exception_count", "result_column", "ignored_count", "total_usd", "total_nio",
     "total_application_adjustment_usd", "total_net_applied_usd", "application_amount_usd", "deposit_coverage_usd", "complementary_coverage_usd", "balance_usd",
@@ -59,11 +59,12 @@
     {"fieldname": "total_usd", "fieldtype": "Currency", "label": "Total de movimientos US$", "options": "usd_currency", "precision": "2", "read_only": 1},
     {"fieldname": "total_nio", "fieldtype": "Currency", "label": "Total de movimientos C$", "options": "nio_currency", "precision": "2", "read_only": 1},
     {"fieldname": "rows", "fieldtype": "Table", "label": "Filas", "options": "CN Source Row", "allow_on_submit": 1, "description": "Detalle original de la importación. Abra una fila para revisar cliente, crédito, período, estado y motivo. Los resúmenes por cliente y pendientes están en Consultas."},
-    {"fieldname": "notes", "fieldtype": "Small Text", "label": "Notas"}
+    {"fieldname": "notes", "fieldtype": "Small Text", "label": "Notas"},
+    {"fieldname": "withdrawn_accounting_rows", "fieldtype": "Long Text", "label": "Filas retiradas desde acumulados", "hidden": 1, "read_only": 1, "no_copy": 1, "allow_on_submit": 1}
   ],
   "index_web_pages_for_search": 1,
   "links": [],
-  "modified": "2026-10-27 00:00:00.000000",
+  "modified": "2026-11-30 00:00:00.000000",
   "modified_by": "Administrator",
   "module": "Conciliacion Credinomina",
   "name": "CN Accounting Import",

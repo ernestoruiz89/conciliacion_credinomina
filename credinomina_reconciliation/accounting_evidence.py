@@ -2,6 +2,7 @@
 from credinomina_reconciliation.parsers import clean_text
 from credinomina_reconciliation.accounting_types import accounting_code
 from credinomina_reconciliation.rounding import money
+from contextvars import ContextVar
 
 
 def evidence_signature(row):
@@ -44,6 +45,7 @@ def is_deposit(row):
 
 
 CORE_REMOVAL_ROLE = "Eliminar Mov. del Core"
+verified_accumulated_removal = ContextVar("cn_verified_accumulated_removal", default=None)
 
 
 def has_core_removal_role():
@@ -93,7 +95,8 @@ def guard_imported_removal(document, action):
     import frappe
     from frappe import _
 
-    if not _is_core_import(document) or has_core_removal_role():
+    if (verified_accumulated_removal.get() == (document.doctype, document.name)
+            or not _is_core_import(document) or has_core_removal_role()):
         from credinomina_reconciliation.manual_origin_link import guard_removal
         guard_removal(document)
         return

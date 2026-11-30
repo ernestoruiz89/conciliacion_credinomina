@@ -2,6 +2,7 @@ frappe.credinomina = frappe.credinomina || {};
 
 frappe.credinomina.openAccountingBulk = function (onComplete) {
     const api = "credinomina_reconciliation.bulk_accounting_import.";
+    const absenceApi = "credinomina_reconciliation.accounting_cumulative_review.";
     const esc = value => frappe.utils.escape_html(String(value ?? ""));
     const storageKey = `cn-accounting-bulk:${frappe.session.user}`;
     const choicesKey = storageKey + ":employers";
@@ -18,7 +19,7 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
             {fieldtype: "HTML", options: `<p>${__("Cargue un archivo de varios meses. Se creará una importación por empresa y fecha exacta de aplicación. La contabilidad de depósitos se vinculará a los registros existentes cuando la coincidencia sea única y completa, conservando su conciliación.")}</p>`},
             {fieldtype: "Attach", fieldname: "source_file", label: __("Archivo de movimientos contables"), reqd: 1},
             {fieldtype: "Check", fieldname: "cumulative_import", label: __("Archivo acumulado (conservar movimientos ya registrados)"), default: 1,
-                description: __("Se comparará automáticamente con la última carga completada de cada mes, de la misma moneda y empresa predeterminada. Desmárquela si el archivo solo contiene movimientos nuevos.")},
+                description: __("Se comparará con la última carga acumulada completada de cada mes, de la misma moneda y empresa predeterminada. Desmárquela si el archivo solo contiene movimientos nuevos.")},
             {fieldtype: "Attach", fieldname: "previous_source_file", label: __("Archivo acumulado anterior (opcional)"),
                 depends_on: "eval:doc.cumulative_import",
                 description: __("Úselo solo para elegir manualmente otro reporte completo del mismo alcance y moneda, o si el nuevo archivo está vacío. No seleccione el CSV individual de una empresa.")},
@@ -105,7 +106,7 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
                     if (!closed) await preview();
                 } catch (_) {
                     running = false;
-                    dialog.get_primary_btn().prop("disabled", choicesDirty || !lastSummary?.sections || !!lastSummary?.issues_count);
+                    setPreviewAction(lastSummary);
                 } finally {
                     saving = false;
                     picker.get_primary_btn().prop("disabled", false);
@@ -135,7 +136,7 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
                 saveChoices();
                 picker.hide();
                 renderSummary(lastSummary);
-                dialog.get_primary_btn().prop("disabled", true);
+                setPreviewAction(lastSummary);
                 await saveDraftChoices();
             },
         });
@@ -226,11 +227,11 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
         lastSummary = summary;
         previewRows = new Map();
         let html = `<p><strong>${__("Importaciones nuevas")}: ${summary.group_count ?? summary.groups.length} · ${__("Aplicaciones nuevas")}: ${summary.rows} · ${__("Partidas en revisión")}: ${summary.complementary_count || 0}</strong></p>`;
-        if (summary.cumulative_import) html += `<p class="alert alert-info">${__("Actualización acumulada: las coincidencias conservan sus documentos, vínculos y conciliación. Solo se agregarán las ocurrencias nuevas. Un movimiento ausente requiere revisión manual; no se anula ni se elimina automáticamente.")}</p>`;
+        if (summary.cumulative_import) html += `<p class="alert alert-info">${__("Actualización acumulada: las coincidencias conservan sus documentos y conciliación. La carga se detiene si hay movimientos ausentes por revisar.")}</p>`;
         if (summary.previous_sources?.length) html += `<p><strong>${__("Archivos anteriores considerados")}</strong>: ${summary.previous_sources.map(source =>
             `${esc(source.file_name)}${source.months?.length ? ` (${esc(source.months.join(", "))})` : ""}`).join("; ")}</p>`;
         if (summary.months_without_previous?.length) html += `<p class="alert alert-warning">${__("No se encontró una carga anterior completada para")}: ${esc(summary.months_without_previous.join(", "))}. ${__("Los movimientos ya registrados se conservan, pero no se pueden señalar ausencias de esos meses.")}</p>`;
-        html += missingOrigins(summary);
+        html += missingOrigins(summary, true);
         if (choicesDirty) html += `<p class="alert alert-warning">${__("Hay selecciones de empresa sin analizar. Pulse Nuevo análisis y luego Analizar archivo para reagrupar antes de importar.")}</p>`;
         if (Object.keys(choices).length) html += `<p>${__("Empresas seleccionadas manualmente")}: ${Object.keys(choices).length} <button type="button" class="btn btn-xs btn-default cn-clear-employers">${__("Quitar selecciones de empresa")}</button></p>`;
         if (!summary.sections) {
@@ -251,17 +252,114 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
         html += `<p class="text-muted">${__("Solo se muestran movimientos reconocidos por el importador contable. Totales, encabezados y otras líneas del reporte no generan aplicaciones.")}</p>`;
         result.html(html);
     }
-    function missingOrigins(summary) {
+    let absenceRows = [];
+    function linkedDocument(doctype, name) {
+        const route = {
+            "CN Remittance Allocation": "cn-remittance-allocation",
+            "CN Complementary Item": "cn-complementary-item",
+            "CN Accounting Import": "cn-accounting-import",
+            "CN Reconciliation Period": "cn-reconciliation-period",
+        }[doctype];
+        return `<a href="/app/${route}/${encodeURIComponent(name)}" target="_blank" rel="noopener">${esc(name)}</a>`;
+    }
+    function missingOrigins(summary, actionable = false) {
         if (!summary?.missing_origins_count) return "";
-        const url = "/api/method/credinomina_reconciliation.accounting_cumulative_review.download_missing_origins?token=" + encodeURIComponent(token);
-        let html = `<details open class="alert alert-warning"><summary>${__("Movimientos anteriores ausentes: revisar posible anulación en el core")}: ${esc(summary.missing_origins_count)}</summary>
-            <p>${__("La ausencia también puede deberse a filtros o cambios del reporte. Los registros y sus efectos se conservan hasta que se resuelva cada caso.")}</p>
-            <a class="btn btn-default" href="${attr(url)}" target="_blank" rel="noopener">${__("Descargar lista completa para revisión (CSV)")}</a>`;
-        html += table([__("Documento"), __("Fila original"), __("Empresa"), __("Fecha"), __("Asiento"), __("Moneda"), __("Débito"), __("Crédito")], (summary.missing_origins || []).map(row => [
-            `<a href="/app/${row.doctype === "CN Remittance Allocation" ? "cn-remittance-allocation" : row.doctype === "CN Complementary Item" ? "cn-complementary-item" : "cn-accounting-import"}/${encodeURIComponent(row.document)}" target="_blank" rel="noopener">${esc(row.document)}</a>`,
-            esc(row.row), esc(row.employer), esc(row.event_date), esc(row.voucher), esc(row.currency), esc(row.debit), esc(row.credit)]));
-        if (summary.missing_origins_count > 100) html += `<p>${__("Se muestran las primeras 100 filas; el CSV contiene la lista completa.")}</p>`;
-        return html + "</details>";
+        const url = "/api/method/" + absenceApi + "download_missing_origins?token=" + encodeURIComponent(token);
+        const rows = (summary.missing_origins || []).map((row, index) => ({...row, index}));
+        if (actionable) absenceRows = rows;
+        return `<details open class="alert alert-warning">
+            <summary>${actionable ? __("Carga bloqueada por movimientos ausentes") : __("Movimientos ausentes detectados en esta carga")}: ${esc(summary.missing_origins_count)}</summary>
+            <p>${__("Verifique el asiento en el core y revise sus vínculos antes de retirarlo. Después, vuelva a analizar el archivo.")}</p>
+            <a class="btn btn-default mb-2" href="${attr(url)}" target="_blank" rel="noopener">${__("Descargar lista completa (CSV)")}</a>
+            <div class="cn-missing-grid">${missingTable(rows, actionable)}
+            ${actionable && summary.missing_origins_count > rows.length ? missingPageButton(1, __("Ver lista completa")) : ""}</div></details>`;
+    }
+    function missingTable(rows, actionable) {
+        return table([__("Documento"), __("Fila original"), __("Empresa"), __("Fecha"), __("Asiento"), __("Moneda"),
+            __("Débito"), __("Crédito"), ...(actionable ? [__("Revisión")] : [])], rows.map(row => [
+            linkedDocument(row.doctype, row.document), esc(row.row), esc(row.employer), esc(row.event_date), esc(row.voucher),
+            esc(row.currency), esc(row.debit), esc(row.credit), ...(actionable ? [row.withdrawn ? __("Retirado") :
+                row.origin_name ? `<button type="button" class="btn btn-sm btn-default cn-missing-review" data-index="${row.index}">${__("Revisar retiro")}</button>`
+                    : __("Vuelva a analizar el archivo")] : []),
+        ]));
+    }
+    function missingPageButton(page, label) {
+        return `<button type="button" class="btn btn-sm btn-default cn-missing-page" data-page="${page}">${esc(label)}</button>`;
+    }
+    result.on("click", ".cn-missing-page", async function () {
+        this.disabled = true;
+        const batch = token;
+        try {
+            const {message: data} = await frappe.call({method: absenceApi + "list_missing_origins",
+                args: {token: batch, page: Number(this.getAttribute("data-page"))}});
+            if (batch !== token || closed) return;
+            absenceRows = data.rows;
+            result.find(".cn-missing-grid").html(missingTable(data.rows, true) +
+                (data.page > 1 ? missingPageButton(data.page - 1, __("Anterior")) : "") +
+                ` <span>${data.page} / ${data.pages}</span> ` +
+                (data.page < data.pages ? missingPageButton(data.page + 1, __("Siguiente")) : ""));
+        } finally {
+            this.disabled = false;
+        }
+    });
+    result.on("click", ".cn-missing-review", async function () {
+        const button = this;
+        const index = Number(button.getAttribute("data-index"));
+        const row = absenceRows.find(item => item.index === index);
+        if (!row || running) return;
+        const batch = token;
+        button.disabled = true;
+        try {
+            const {message: detail} = await frappe.call({method: absenceApi + "review_missing_origin", args: {token: batch, index}});
+            if (batch !== token || closed) return;
+            const links = detail.links.map(link => `<li>${linkedDocument(link.doctype, link.name)}
+                ${link.detail_rows?.length ? esc(__("Filas del detalle") + " " + link.detail_rows.join(", ")) : ""}</li>`).join("");
+            const warnings = detail.blockers.map(message => `<li>${esc(message)}</li>`).join("");
+            const info = `<p><strong>${esc(row.voucher || row.document)}</strong> · ${linkedDocument(row.doctype, row.document)}
+                · ${esc(__("Fila original"))} ${esc(row.row)}</p><p>${esc(row.description)}</p>
+                ${detail.retain_deposit ? `<p>${__("Se retirará esta línea contable y se conservará el depósito con sus otros orígenes.")}</p>` : ""}
+                ${links ? `<p>${__("Documentos vinculados")}</p><ul>${links}</ul>` : ""}
+                ${warnings ? `<ul class="alert alert-warning">${warnings}</ul>` : ""}`;
+            const canWithdraw = !detail.blockers.length;
+            const picker = new frappe.ui.Dialog({
+                title: __("Revisar movimiento ausente"),
+                fields: [{fieldtype: "HTML", options: info}, ...(canWithdraw ? [
+                    {fieldtype: "Small Text", fieldname: "reason", label: __("Motivo del retiro"), reqd: 1},
+                ] : [])],
+                primary_action_label: canWithdraw ? __("Confirmar y eliminar movimiento") : __("Cerrar"),
+                async primary_action(values) {
+                    if (!canWithdraw) { picker.hide(); return; }
+                    if (batch !== token || closed) { picker.hide(); return; }
+                    picker.get_primary_btn().prop("disabled", true);
+                    try {
+                        await frappe.call({method: absenceApi + "withdraw_missing_origin",
+                            args: {token: batch, index, modified: detail.modified, reason: values.reason}, freeze: true});
+                        row.withdrawn = true;
+                        const firstPage = lastSummary?.missing_origins?.[index];
+                        if (firstPage) firstPage.withdrawn = true;
+                        button.textContent = __("Retirado");
+                        button.disabled = true;
+                        picker.hide();
+                        frappe.show_alert({message: __("Movimiento retirado. Vuelva a analizar el archivo antes de importar."), indicator: "green"});
+                    } finally {
+                        picker.get_primary_btn().prop("disabled", false);
+                    }
+                },
+            });
+            picker.show();
+        } finally {
+            button.disabled = false;
+        }
+    });
+    function setPreviewAction(summary) {
+        if (summary?.missing_origins_count) {
+            dialog.set_primary_action(__("Volver a analizar"), preview);
+            dialog.get_primary_btn().prop("disabled", false);
+            return;
+        }
+        dialog.set_primary_action(__("Crear importaciones"), confirm);
+        dialog.get_primary_btn().prop("disabled", choicesDirty || !summary?.sections || !!summary?.issues_count ||
+            !(summary?.rows || summary?.complementary_count || summary?.deposit_count));
     }
     function identificationSection(section, unidentified) {
         const count = section.rows + section.complementary_count + section.deposit_count;
@@ -381,8 +479,7 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
                     reviewPage = null; reviewStart = 0;
                     await loadReviewPage();
                 }
-                dialog.set_primary_action(__("Crear importaciones"), confirm);
-                dialog.get_primary_btn().prop("disabled", choicesDirty || !state.summary.sections || !!state.summary.issues_count || !(state.summary.rows || state.summary.complementary_count || state.summary.deposit_count));
+                setPreviewAction(state.summary);
             } else if (state.status === "Completado") {
                 running = false;
                 let completed = `<div class="alert alert-success">${__("Carga completada. Revise las importaciones, partidas complementarias y depósitos vinculados. Los borradores no afectan saldos hasta confirmar su tratamiento.")}</div>`;

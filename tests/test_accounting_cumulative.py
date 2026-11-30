@@ -145,6 +145,7 @@ def test_auto_previous_export_selects_latest_completed_file_per_month_and_pins_i
 
     candidates = [batch("current", ["2026-09", "2026-10"]),
                   batch("unfinished", ["2026-10"], "Vista previa"),
+                  batch("incremental", ["2026-10"]),
                   batch("october", ["2026-10"]), batch("wrong-currency", ["2026-09"]),
                   batch("september", ["2026-09", "2026-10"]), batch("old-october", ["2026-10"])]
     files = {
@@ -153,7 +154,8 @@ def test_auto_previous_export_selects_latest_completed_file_per_month_and_pins_i
     }
     def configuration(_, name, field):
         assert field == "configuration_json"
-        return json.dumps({"options": {"currency": "NIO" if name == "wrong-currency" else "USD", "employer": ""}})
+        return json.dumps({"options": {"currency": "NIO" if name == "wrong-currency" else "USD",
+                                       "employer": "", "cumulative_import": int(name != "incremental")}})
     options = {"source_file": "current.csv", "currency": "USD", "employer": ""}
     with patch.object(frappe, "get_all", return_value=candidates), \
          patch.object(frappe, "db", Mock(get_value=Mock(side_effect=configuration))), \
@@ -238,19 +240,18 @@ def test_empty_cumulative_export_reports_all_origins_but_still_requires_valid_he
 def test_csv_download_uses_saved_complete_evidence_and_checks_owner_and_documents():
     import csv
     import io
-    import json
     rows = [{**cumulative.reference(origin(n)), "description": "=SUM(1,2)", "reason": "Revisar"} for n in range(620)]
-    blobs = {f"batch-missing-{i // 250 + 1}": json.dumps(rows[i:i + 250]) for i in range(0, len(rows), 250)}
+    batches = {i // 250 + 1: rows[i:i + 250] for i in range(0, len(rows), 250)}
     response = frappe._dict()
     document = Mock()
     with patch.object(bulk, "_state", return_value={"missing_chunks": 3}) as state, \
-         patch.object(frappe.db, "get_value", side_effect=lambda _, name, *args: blobs.get(name)), \
+         patch.object(review, "_chunk", side_effect=lambda _, page: ("chunk", batches[page], {"1": {}} if page == 2 else {})), \
          patch.object(frappe, "get_doc", return_value=document), patch.object(frappe.local, "response", response):
         review.download_missing_origins("batch")
     state.assert_called_once_with("batch")
-    assert document.check_permission.call_count == 620
+    assert document.check_permission.call_count == 619
     data = list(csv.reader(io.StringIO(response.filecontent.decode("utf-8-sig"))))
-    assert len(data) == 621
+    assert len(data) == 620
     assert all(row[-2] == "'=SUM(1,2)" for row in data[1:])
     assert response.type == "download"
 
@@ -260,3 +261,78 @@ def test_csv_download_rejects_foreign_batch_before_reading_evidence():
         with pytest.raises(frappe.PermissionError):
             review.download_missing_origins("foreign")
         query.assert_not_called()
+
+
+def test_missing_movement_requires_comparable_scope_before_it_can_be_withdrawn():
+    shared = movement(20, voucher="SHARED", event_date="2026-10-01")
+    source = origin(9, name="source-row", event_date="2026-10-30")
+    previous = [shared, movement(9, event_date="2026-10-30")]
+    new_tail = movement(30, voucher="NEW", event_date="2026-10-31")
+    [missing] = cumulative.compare([shared, new_tail], previous, [source], "new")["missing_origins"]
+    assert missing["verified_scope"] and missing["origin_name"] == "source-row"
+    [partial] = cumulative.compare([shared], previous, [source], "new")["missing_origins"]
+    assert not partial["verified_scope"]
+
+
+def test_confirm_cannot_enqueue_a_cumulative_preview_with_absent_live_movements():
+    state = {"status": "Vista previa", "options": {"portfolio_snapshot": "CUT"},
+             "summary": {"issues_count": 0, "rows": 3, "missing_origins_count": 1}}
+    with patch.object(bulk, "_state", return_value=state), patch.object(bulk, "_enqueue") as enqueue, \
+         patch.object(bulk, "_required_portfolio_snapshot"), \
+         patch("credinomina_reconciliation.accounting_batch_store.ensure_mutex"):
+        with pytest.raises(frappe.ValidationError, match="bloqueada"):
+            bulk.confirm_bulk_import("token")
+        enqueue.assert_not_called()
+    assert state["status"] == "Vista previa"
+
+
+def test_withdrawn_physical_row_is_filtered_on_reload_without_filtering_identical_other_rows():
+    vanished = movement(8)
+    retained = movement(9)
+    saved = frappe._dict({review.WITHDRAWN: review.dumps([review._withdrawn_signature(vanished)])})
+    assert review.keep_active_rows(saved, [vanished, retained]) == [retained]
+
+
+def test_legacy_absence_summary_cannot_authorize_a_withdrawal():
+    with patch.object(review, "_chunk", return_value=("chunk", [{"origin_name": ""}], {})):
+        with pytest.raises(frappe.ValidationError, match="nuevo análisis"):
+            review._case("token", 0, {"summary": {"missing_origins_count": 1}})
+
+
+def test_withdrawal_rejects_reappearing_movement_before_removing_documents():
+    current = [movement(20, voucher="OTHER"), movement(30)]
+    original = [movement(2)]
+    case = {"signature": cumulative.fingerprint(original[0]), "origin_name": "source", "origin_key": "old-2"}
+    options = {"source_file": "new.xlsx", "currency": "USD"}
+    state = {"options": options, "summary": {"file_hash": review.file_sha256(b"test"), "previous_file_hash": "old"}}
+    with patch.object(bulk, "_file", return_value=(frappe._dict(file_name="new.xlsx"), b"test")), \
+         patch.object(bulk, "_previous_export", return_value=(original, "old", [], [])), \
+         patch.object(review, "parse_accounting_movements", return_value=current), \
+         patch.object(review, "live_origins", return_value=[origin(2, name="source")]):
+        with pytest.raises(frappe.ValidationError, match="ya no se puede comprobar"):
+            review._still_absent(state, case)
+
+
+def test_withdrawal_saves_audit_for_one_row_and_retains_the_rest_of_the_import():
+    omitted = frappe._dict(origin(8, name="source-row"))
+    other = frappe._dict(origin(9, name="another-row"))
+    doc = Mock(doctype=cumulative.IMPORT, employer="EMP", modified="now")
+    doc.name = "CONTA-8"
+    doc.get.return_value = None
+    doc.rows = [omitted, other]
+    doc.remove.side_effect = doc.rows.remove
+    omitted.as_dict = lambda: {"name": omitted.name, "voucher": omitted.voucher}
+    case = {"document": doc.name, "doctype": doc.doctype, "row": 8, "voucher": omitted.voucher}
+    with patch.object(review, "_review_state"), patch.object(review, "_case", return_value=(case, "chunk", "0", {})), \
+         patch.object(review, "ensure_mutex"), patch.object(review, "lock_creation"), patch.object(review, "_still_absent"), \
+         patch.object(review, "_source", return_value=omitted), \
+         patch.object(review, "_review_document", return_value=({"blockers": []}, set())), \
+         patch("credinomina_reconciliation.deposit_reconciliation.lock_cash_pool"), \
+         patch("credinomina_reconciliation.paying_employers.reconciliation_companies", return_value=["EMP"]), \
+         patch.object(frappe, "get_doc", return_value=doc), patch.object(frappe.db, "set_value") as store:
+        assert review.withdraw_missing_origin("batch", 0, "now", "Anulado en el core") == {"withdrawn": True}
+    assert doc.rows == [other]
+    doc.save.assert_called_once()
+    doc.delete.assert_not_called()
+    assert "Anulado en el core" in store.call_args.args[-1]
+    assert review.verified_accumulated_removal.get() is None
