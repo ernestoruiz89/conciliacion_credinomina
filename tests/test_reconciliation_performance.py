@@ -37,7 +37,7 @@ class ScopedReconciliationTests(unittest.TestCase):
                             self.assertEqual(choose_client(record, index, employer),
                                              choose_client(record, clients, employer))
 
-    def load(self, imports, rows, companies=("A",), collections=(), items=()):
+    def load(self, imports, rows, companies=("A",), collections=(), items=(), payroll_sources=()):
         queries, loaded = [], []
 
         def get_all(doctype, **kwargs):
@@ -45,10 +45,14 @@ class ScopedReconciliationTests(unittest.TestCase):
             if doctype == "CN Accounting Import":
                 return imports
             if doctype == "CN Reconciliation Period":
-                return [Record(name="PA", employer="A"), Record(name="PB", employer="B")]
+                return [Record(name="PA", employer="A", reconciliation_mode="Operativa",
+                               payroll_month="2026-11-01", collection_import_sha256="HASH"),
+                        Record(name="PB", employer="B")]
             if doctype == "CN Employer":
                 return [Record(name="A", employer_name="A"), Record(name="B", employer_name="B")]
             if doctype == "CN Source Row":
+                if "name" in kwargs["filters"]:
+                    return payroll_sources
                 candidates = [row for row in rows if row.parent in kwargs["filters"]["parent"][1]]
                 start = kwargs["limit_start"]
                 return candidates[start:start + kwargs["limit_page_length"]]
@@ -108,6 +112,28 @@ class ScopedReconciliationTests(unittest.TestCase):
             self.load([Record(name="IB", employer="B", historical_period="PA")], [])
         with self.assertRaises(ValueError):
             self.load([Record(name="IA", employer="A")], [Record(parent="IA", portfolio_employer="B")])
+
+    def test_imported_payroll_confirms_ownership_for_a_loan_that_changed_company(self):
+        imports = [Record(name="IA", employer="A")]
+        row = Record(name="SOURCE", parent="IA", event_type="Aplicacion", portfolio_employer="B",
+                     collection_period="PA", collection_row_id="CR",
+                     application_allocation_detail='[{"collection_row_id":"CR","period":"PA","amount_usd":29.63}]')
+        evidence = Record(name="SOURCE", loan_number="0013816-1", client_name="Luis Ramírez", currency="USD",
+                          event_date="2026-11-15", accounting_source_key="CORE", amount_usd=29.63,
+                          source_description="PAGO APLICADO MEDIANTE COBRANZA # 1816-Detalle")
+        collection = Record(name="CR", parent="PA", loan_number="13816-1", client_name="LUIS RAMIREZ",
+                            application_reference="1816", expected_usd=29.63, source_row=34)
+        _, loaded, _ = self.load(imports, [row], collections=[collection], payroll_sources=[evidence])
+        self.assertEqual(loaded, ["IA"])
+        self.assertEqual(self.load(imports, [row], companies=("B",), collections=[collection],
+                                   payroll_sources=[evidence])[1], [])
+        for change in ({"application_reference": "1817"}, {"loan_number": "999-1"}, {"expected_usd": 29.62},
+                       {"client_name": "Otro cliente"}, {"source_row": 0}, {"parent": "PB"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.load(imports, [row], collections=[Record({**collection, **change})], payroll_sources=[evidence])
+        foreign = Record({**row, "historical_period": "PB"})
+        with self.assertRaises(ValueError):
+            self.load(imports, [foreign], collections=[collection], payroll_sources=[evidence])
 
     def test_deposit_destinations_do_not_change_accounting_owner(self):
         _, loaded, _ = self.load([Record(name="IB", employer="B")], [

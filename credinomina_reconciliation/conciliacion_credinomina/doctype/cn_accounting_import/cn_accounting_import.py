@@ -60,7 +60,9 @@ from credinomina_reconciliation.parsers import (
 )
 from credinomina_reconciliation.period_lock import period_write_action
 from credinomina_reconciliation.period_totals import PeriodTotalsContext, update_period_totals
-from credinomina_reconciliation.reconciliation_scope import document_state, load_scoped_imports
+from credinomina_reconciliation.reconciliation_scope import (
+    PERIOD_BOUNDARY_FIELDS, document_state, load_scoped_imports, verified_payroll_match, verified_payroll_owners,
+)
 from credinomina_reconciliation.reconciliation_writes import update_child_results
 from credinomina_reconciliation.reconciliation import (
     AMOUNT_TOLERANCE,
@@ -800,9 +802,9 @@ def reconcile_company_sources(import_name: str):
 
 def _company_imports(imports, employer):
     """Reject inconsistent boundaries before recomputing any persisted balance."""
-    period_employers = {row.name: row.employer for row in frappe.get_all(
-        "CN Reconciliation Period", fields=["name", "employer"], limit_page_length=0,
-    )}
+    periods = {row.name: row for row in frappe.get_all(
+        "CN Reconciliation Period", fields=PERIOD_BOUNDARY_FIELDS, limit_page_length=0)}
+    period_employers = {name: row.employer for name, row in periods.items()}
     employers = frappe.get_all(
         "CN Employer", fields=["name", "employer_name", "employer_code"], limit_page_length=0,
     )
@@ -813,10 +815,11 @@ def _company_imports(imports, employer):
         belongs = document.get("employer") == employer
         related = {period_employers.get(document.historical_period)}
         source_rows = list(document.rows)
+        payroll_owners = verified_payroll_owners(((row, document.get("employer")) for row in source_rows), periods)
         applications = [row for row in source_rows if row.event_type != "Deposito"]
         linked = dict(zip((id(row) for row in applications), _source_linked_periods_batch(applications)))
         for row in source_rows:
-            related.add(row.get("portfolio_employer") or employer_resolver.resolve(row)[0])
+            related.add(payroll_owners.get(row.get("name")) or row.get("portfolio_employer") or employer_resolver.resolve(row)[0])
             # Deposit allocations can pay authorized beneficiaries. They do not
             # change the company that owns this accounting movement.
             if row.event_type != "Deposito":
@@ -1465,6 +1468,9 @@ def _match_applications_by_basis(
             basis = COLLECTION
             if source_employer and (
                 not target_period or target_period.employer != source_employer
+            ) and not (
+                source.get("portfolio_employer") == source_employer
+                and verified_payroll_match(source, target, target_period, source.get("_source_employer"))
             ):
                 continue
             if not application_matches_collection(
