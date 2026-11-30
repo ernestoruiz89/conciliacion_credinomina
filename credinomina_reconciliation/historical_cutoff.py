@@ -460,12 +460,64 @@ def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *,
     return result
 
 
-def load_cutoff(filters, *, include_bridge=False, include_position=False, include_statement=True):
-    """Permission-scoped, batched reads; cross-company payments are not date-scoped early."""
-    from frappe.utils import getdate, nowdate
+def _check_read_permission():
     required = ('CN Accounting Import', 'CN Reconciliation Period', 'CN Remittance Allocation', 'CN Complementary Item')
     if any(not frappe.has_permission(doctype, 'read') for doctype in required):
         frappe.throw('Necesita permiso de lectura de aplicaciones, períodos, depósitos y partidas complementarias.', frappe.PermissionError)
+
+
+def _load_evidence(*, include_bridge, include_position, include_deposit_details=False):
+    fields = list(dict.fromkeys([*FIELDS, 'accounting_source_key', 'source_date', 'source_debit', 'source_credit',
+        'source_voucher', 'source_row', 'source_description', 'source_client_name', 'client_name', 'client_number',
+        'loan_number', 'reference', 'voucher', 'registered_deposit', 'credit_history', 'credit_resolved_usd',
+        'claim_id', 'accounting_exception', 'reason_type', 'subcategory',
+        *(['credit_client', 'credit_detail_row', 'difference_notes'] if include_position else [])]))
+    items = list(records('CN Complementary Item', filters={'docstatus': ['!=', 2]}, fields=fields))
+    # The reverse link is on the originating item. No unrestricted Exception read.
+    origins = {item.get('accounting_exception'): item['name'] for item in items if item.get('accounting_exception')}
+    for item in items:
+        item['_registration_origin'] = origins.get(item.get('registration_exception'))
+    offsets = list(child_records('CN Complementary Offset', [item['name'] for item in items],
+        'CN Complementary Item', 'compensations', fields=['parent', 'compensation_date', 'amount_usd',
+            'credit_effect', 'credit_management_item', 'credit_management_entry',
+            *(['counterpart'] if include_bridge else [])]))
+    deposits = list(records('CN Remittance Allocation', filters={'docstatus': ['!=', 2]}, fields=[
+        'name', 'employer', 'docstatus', 'accounting_source_key', 'deposit_date', 'deposit_reference',
+        'amount_usd', 'allocation_detail', 'result', 'notes', 'cash_identity_status', 'cash_identity_reason', 'consolidated_deposit', 'difference_reason',
+        *(['difference_notes'] if include_position else []),
+        *(['deposit_currency', 'deposit_amount', 'fx_rate', 'deposit_voucher'] if include_bridge else [])]))
+    if include_deposit_details:
+        from credinomina_reconciliation.deposit_detail_classification import attach_details
+        attach_details(deposits)
+    # Current cash journals are discarded by reconstruct(). Read only the
+    # links/capacities needed to audit them; replay cash from dated deposits.
+    context = load_application_context(include_current_settlements=False)
+    return context, deposits, items, offsets
+
+
+def application_checkpoints(dates):
+    """Replay several application cuts against a single read of current evidence."""
+    from frappe.utils import getdate, nowdate
+    from credinomina_reconciliation.cutoff_evidence import require_cutoff_evidence
+
+    _check_read_permission()
+    if max(dates) > getdate(nowdate()):
+        frappe.throw('La fecha de corte no puede ser futura.')
+    try:
+        context, deposits, items, offsets = _load_evidence(include_bridge=False, include_position=True)
+        # Evidence relevant at any earlier boundary is covered by the latest check.
+        require_cutoff_evidence(context, deposits, items, max(dates))
+        for cutoff in sorted(set(dates)):
+            yield cutoff, reconstruct(context, deposits, items, offsets, cutoff,
+                                       include_position=True, include_statement=False)
+    except ValueError as error:
+        frappe.throw(str(error))
+
+
+def load_cutoff(filters, *, include_bridge=False, include_position=False, include_statement=True):
+    """Permission-scoped, batched reads; cross-company payments are not date-scoped early."""
+    from frappe.utils import getdate, nowdate
+    _check_read_permission()
     try:
         cutoff = _day(filters.get('cutoff_date'))
         if cutoff > getdate(nowdate()):
@@ -481,31 +533,8 @@ def load_cutoff(filters, *, include_bridge=False, include_position=False, includ
                bool(filters.get('_include_deposit_details')))
         if projections is not None and key in projections:
             return _select_projection(projections[key], filters)
-        fields = list(dict.fromkeys([*FIELDS, 'accounting_source_key', 'source_date', 'source_debit', 'source_credit',
-            'source_voucher', 'source_row', 'source_description', 'source_client_name', 'client_name', 'client_number',
-            'loan_number', 'reference', 'voucher', 'registered_deposit', 'credit_history', 'credit_resolved_usd',
-            'claim_id', 'accounting_exception', 'reason_type', 'subcategory',
-            *(['credit_client', 'credit_detail_row', 'difference_notes'] if include_position else [])]))
-        items = list(records('CN Complementary Item', filters={'docstatus': ['!=', 2]}, fields=fields))
-        # The reverse link is on the originating item. No unrestricted Exception read.
-        origins = {item.get('accounting_exception'): item['name'] for item in items if item.get('accounting_exception')}
-        for item in items:
-            item['_registration_origin'] = origins.get(item.get('registration_exception'))
-        offsets = list(child_records('CN Complementary Offset', [item['name'] for item in items],
-            'CN Complementary Item', 'compensations', fields=['parent', 'compensation_date', 'amount_usd',
-                'credit_effect', 'credit_management_item', 'credit_management_entry',
-                *(['counterpart'] if include_bridge else [])]))
-        deposits = list(records('CN Remittance Allocation', filters={'docstatus': ['!=', 2]}, fields=[
-            'name', 'employer', 'docstatus', 'accounting_source_key', 'deposit_date', 'deposit_reference',
-            'amount_usd', 'allocation_detail', 'result', 'notes', 'cash_identity_status', 'cash_identity_reason', 'consolidated_deposit', 'difference_reason',
-            *(['difference_notes'] if include_position else []),
-            *(['deposit_currency', 'deposit_amount', 'fx_rate', 'deposit_voucher'] if include_bridge else [])]))
-        if filters.get('_include_deposit_details'):
-            from credinomina_reconciliation.deposit_detail_classification import attach_details
-            attach_details(deposits)
-        # Current cash journals are discarded by reconstruct(). Read only the
-        # links/capacities needed to audit them; replay cash from dated deposits.
-        context = load_application_context(include_current_settlements=False)
+        context, deposits, items, offsets = _load_evidence(include_bridge=include_bridge,
+            include_position=include_position, include_deposit_details=bool(filters.get('_include_deposit_details')))
         from credinomina_reconciliation.cutoff_evidence import require_cutoff_evidence
         require_cutoff_evidence(context, deposits, items, cutoff)
         detail_cache = {} if projections is not None else None

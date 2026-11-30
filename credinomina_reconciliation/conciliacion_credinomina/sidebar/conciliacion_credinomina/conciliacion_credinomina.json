@@ -148,6 +148,18 @@
     },
     {
       "type": "Link",
+      "label": "Seguimiento mensual de aplicaciones",
+      "link_type": "Report",
+      "link_to": "Seguimiento Mensual de Aplicaciones",
+      "icon": "calendar",
+      "child": 1,
+      "collapsible": 1,
+      "keep_closed": 0,
+      "indent": 0,
+      "show_arrow": 0
+    },
+    {
+      "type": "Link",
       "label": "Estado de cuenta operativo",
       "link_type": "Report",
       "link_to": "Estado de Cuenta Operativo",
