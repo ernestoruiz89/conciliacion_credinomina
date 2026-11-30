@@ -541,7 +541,13 @@ async function toggleCollectionDetailAction(frm, enabled) {
 }
 
 frappe.ui.form.on("CN Remittance Period", {
-    period(frm) { toggleApplicationDetailAction(frm); },
+    form_render(frm, _cdt, cdn) {
+        return renderRemittancePeriodBalances(frm, cdn);
+    },
+    period(frm, _cdt, cdn) {
+        toggleApplicationDetailAction(frm);
+        return renderRemittancePeriodBalances(frm, cdn);
+    },
     applied_usd(frm) {
         const cents = (frm.doc.detail_periods || []).reduce((total, row) =>
             total + Math.round(Number(row.applied_usd || 0) * 100), 0);
@@ -555,6 +561,38 @@ frappe.ui.form.on("CN Remittance Period", {
         toggleApplicationDetailAction(frm);
     },
 });
+
+async function renderRemittancePeriodBalances(frm, rowName) {
+    const balanceControl = () => frm.fields_dict?.detail_periods?.grid?.grid_rows_by_docname?.[rowName]
+        ?.grid_form?.fields_dict?.financial_overview_html;
+    const control = balanceControl();
+    if (!control) return;
+    const document = frm.doc;
+    const selectedPeriod = () => (frm.doc.detail_periods || []).find(row => row.name === rowName)?.period;
+    const period = selectedPeriod();
+    const sequence = control._cnPeriodBalancesSequence = (control._cnPeriodBalancesSequence || 0) + 1;
+    const isCurrent = () => frm.doc === document && control === balanceControl()
+        && control._cnPeriodBalancesSequence === sequence && selectedPeriod() === period;
+    const wrapper = control.$wrapper;
+    const showMessage = message => wrapper.html(`<p class="text-muted">${frappe.utils.escape_html(message)}</p>`);
+    if (!period) {
+        wrapper.html("");
+        return;
+    }
+
+    showMessage(__("Consultando saldos del período…"));
+    try {
+        const {message: balances} = await frappe.call({method: "frappe.client.get_value", silent: true, args: {
+            doctype: "CN Reconciliation Period", filters: {name: period},
+            fieldname: ["applied_total_usd", "deposit_coverage_usd", "complementary_coverage_usd", "pending_usd", "cash_breakdown_known"],
+        }});
+        if (!isCurrent()) return;
+        if (!balances || !Object.hasOwn(balances, "pending_usd")) throw new Error("Period balances not available");
+        wrapper.html(frappe.credinomina.periodFinancialCards(balances));
+    } catch (_) {
+        if (isCurrent()) showMessage(__("No se pudieron consultar los saldos del período."));
+    }
+}
 
 async function useApplicationsAsDetail(frm, source = "applications") {
     if (frm.doc.consolidated_deposit || frm.doc.cash_identity_status === "Origen vinculado") return;

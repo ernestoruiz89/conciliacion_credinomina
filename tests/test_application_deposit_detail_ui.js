@@ -18,6 +18,7 @@ function mockWrapper() {
 }
 const context = vm.createContext({
     __: (text, args = []) => text.replace(/\{(\d+)\}/g, (_, index) => args[index]),
+    format_currency: (value, currency) => `${currency} ${Number(value).toFixed(2)}`,
     frappe: {
         ui: {form: {on: (name, handlers) => {events[name] = handlers;}}, Dialog: class {
             constructor(options) {
@@ -37,6 +38,7 @@ const context = vm.createContext({
         },
     },
 });
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../credinomina_reconciliation/public/js/period_financial_cards.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(__dirname,
     "../credinomina_reconciliation/conciliacion_credinomina/doctype/cn_remittance_allocation/cn_remittance_allocation.js"), "utf8"), context);
 const frm = {doc: {name: "D", detail_periods: [{period: "P"}]}, is_new: () => false,
@@ -146,4 +148,49 @@ async function visibility() {
     assert.equal(shown.use_collection_detail, false);
     context.frappe.call = originalCall;
 }
-run(false).then(() => run(true)).then(visibility).catch(error => {console.error(error); process.exitCode = 1;});
+async function periodBalances() {
+    let overview = "";
+    const row = {name: "R", period: "PERIOD-A"};
+    frm.doc.detail_periods = [row];
+    frm.fields_dict.detail_periods = {grid: {grid_rows_by_docname: {R: {grid_form: {fields_dict: {
+        financial_overview_html: {$wrapper: {html: value => {overview = value;}}},
+    }}}}}};
+    const pending = [];
+    context.frappe.call = request => request.method === "frappe.client.get_value"
+        ? new Promise(resolve => pending.push({request, resolve})) : Promise.resolve({message: false});
+    const eventsForRow = events["CN Remittance Period"];
+    const old = eventsForRow.form_render(frm, "CN Remittance Period", row.name);
+    assert.equal(pending[0].request.args.filters.name, "PERIOD-A");
+    assert.match(overview, /Consultando saldos/);
+
+    row.period = "PERIOD-B";
+    const current = eventsForRow.period(frm, "CN Remittance Period", row.name);
+    assert.equal(pending[1].request.args.filters.name, "PERIOD-B");
+    const balances = {applied_total_usd: 2265.01, deposit_coverage_usd: 2246.34,
+        complementary_coverage_usd: 0, pending_usd: 18.67, cash_breakdown_known: 1};
+    pending[1].resolve({message: balances});
+    await current;
+    for (const value of ["Importe US$", "Efectivo de depósitos US$", "Cobertura complementaria US$", "Saldo US$",
+        "USD 2265.01", "USD 2246.34", "USD 0.00", "USD 18.67"]) assert.ok(overview.includes(value), value);
+    pending[0].resolve({message: {...balances, pending_usd: 999}});
+    await old;
+    assert.ok(!overview.includes("USD 999.00"), "An old response must not overwrite the selected period");
+
+    const reopened = eventsForRow.form_render(frm, "CN Remittance Period", row.name);
+    pending[2].resolve({message: {...balances, cash_breakdown_known: 0}});
+    await reopened;
+    assert.equal(overview.split("—").length - 1, 2);
+    assert.ok(overview.includes("USD 18.67") && !overview.includes("USD 2246.34"));
+
+    const inaccessible = eventsForRow.form_render(frm, "CN Remittance Period", row.name);
+    pending[3].resolve({message: {}});
+    await inaccessible;
+    assert.match(overview, /No se pudieron consultar/);
+    row.period = "";
+    await eventsForRow.period(frm, "CN Remittance Period", row.name);
+    assert.equal(overview, "");
+    assert.equal(pending.length, 4);
+}
+
+run(false).then(() => run(true)).then(visibility).then(periodBalances)
+    .catch(error => {console.error(error); process.exitCode = 1;});

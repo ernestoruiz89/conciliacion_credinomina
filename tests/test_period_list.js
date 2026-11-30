@@ -65,6 +65,7 @@ for (const fieldname of ["deposit_coverage_usd", "complementary_coverage_usd", "
 }
 assert.equal(settings.formatters.deposit_coverage_usd(90, {}, {cash_breakdown_known: 1}), "USD 90.00");
 assert.equal(settings.formatters.negative_complementary_usd(-10, {}, {cash_breakdown_known: 1}), "USD -10.00");
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../credinomina_reconciliation/public/js/period_financial_cards.js"), "utf8"), context);
 vm.runInContext(fs.readFileSync(path.join(directory, "cn_reconciliation_period.js"), "utf8"), context);
 let summary = "";
 const form = {is_new: () => false, fields_dict: {financial_overview_html: {$wrapper: {html: value => {summary = value;}}}},

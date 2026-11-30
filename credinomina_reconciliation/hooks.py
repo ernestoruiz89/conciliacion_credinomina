@@ -50,8 +50,11 @@ doctype_js = {
         # Keep the toolbar action and its Quick Entry controller on the same version.
         "public/js/period_quick_entry.js",
     ],
-    "CN Remittance Allocation": ["public/js/difference_documentation.js", "public/js/row_link_details.js", "public/js/document_reopening.js", "public/js/related_pending_modal.js"],
-    "CN Reconciliation Period": "public/js/difference_documentation.js",
+    "CN Remittance Allocation": [
+        "public/js/difference_documentation.js", "public/js/row_link_details.js", "public/js/document_reopening.js",
+        "public/js/related_pending_modal.js", "public/js/period_financial_cards.js",
+    ],
+    "CN Reconciliation Period": ["public/js/difference_documentation.js", "public/js/period_financial_cards.js"],
     "CN Complementary Item": ["public/js/difference_documentation.js", "public/js/document_reopening.js", "public/js/related_pending_modal.js"],
     "CN Client": "public/js/related_pending_modal.js",
 }
