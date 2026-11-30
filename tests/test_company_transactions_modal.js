@@ -61,7 +61,8 @@ const payload = (rows, totals = {original_usd: 10500, adjustment_usd: 2100, comp
     assert.equal(dialog.fields.find(field => field.fieldname === "reconciled_by").default, "ana@example.com");
     const row = {doctype: "CN Accounting Import", document: 'IMPORT A"', row_index: 3, date: "2025-04-30", state: "Parcial",
         client_name: "<script>alert(1)</script>", client_number: "1", loan_number: "100-1", original_usd: 100, adjustment_usd: 20,
-        net_usd: 80, assigned_usd: 30, rounding_usd: 0, complementary_usd:20, pending_usd: 50, observations: "<b>Shared</b>",
+        net_usd: 80, assigned_usd: 30, rounding_usd: 0, complementary_usd:20, pending_usd: 50,
+        observations: "Observación de prueba", reason: "Motivo de prueba", status_detail: "Detalle de prueba",
         reconciliation_history: [{performed_by: '<script>Ana</script>', performed_on: '2026-10-30 10:00:00',
             source_name: 'D1', description: 'Distribución', delta_usd: 30, origin: 'Operación'},
             {performed_by: 'luis@example.com', origin: 'Último editor (migración)', source_name: 'I1'}]};
@@ -70,10 +71,9 @@ const payload = (rows, totals = {original_usd: 10500, adjustment_usd: 2100, comp
     assert.ok(dialog.html.includes("LOCAL(2025-04-30)"));
     assert.ok(dialog.html.includes("USD 50.00"));
     assert.ok(!dialog.html.includes("<script>"));
-    assert.ok(!dialog.html.includes("<b>Shared</b>"));
-    assert.ok(dialog.html.includes("Conciliaciones por usuario (2)"));
-    assert.ok(dialog.html.includes("luis@example.com"));
-    assert.ok(dialog.html.includes("no identifica quién realizó cada asignación anterior"));
+    assert.ok(dialog.html.includes(">Parcial</span></td>"));
+    for (const extra of ["Ver motivo", "Motivo de prueba", "Detalle de prueba", "Observación de prueba",
+        "Conciliaciones por usuario", "luis@example.com", "Sin trazabilidad registrada"]) assert.ok(!dialog.html.includes(extra), extra);
     assert.ok(dialog.html.includes("/app/cn-accounting-import/IMPORT%20A%22"));
     assert.ok(dialog.html.includes("Fila 3"));
     assert.ok(dialog.html.includes('font-size:12px;line-height:1.4'));
@@ -129,6 +129,8 @@ const payload = (rows, totals = {original_usd: 10500, adjustment_usd: 2100, comp
         {original_usd: 10500, assigned_usd: 8400, surplus_usd: 2100, pending_usd: 0}));
     await flush();
     assert.ok(deposits.html.includes("/app/cn-remittance-allocation/DEP-4-2025-0001"));
+    assert.ok(deposits.html.includes(">Conciliado</span></td>"));
+    assert.ok(!deposits.html.includes("Sin trazabilidad registrada"));
     assert.ok(deposits.html.includes("Saldo a favor US$"));
     assert.ok(deposits.html.includes("BANPRO"));
     assert.ok(deposits.html.includes("USD 20.00"));
@@ -152,7 +154,8 @@ const payload = (rows, totals = {original_usd: 10500, adjustment_usd: 2100, comp
         assert.ok(complementary.html.includes("Resuelto US$"));
         assert.ok(complementary.html.includes("USD -100.00"));
         assert.ok(complementary.html.includes("USD 60.00"));
-        assert.ok(complementary.html.includes("Compensado"));
+        assert.ok(complementary.html.includes(">Parcial</span></td>"));
+        assert.ok(!complementary.html.includes("Compensado"));
         assert.ok(!complementary.html.includes("<script>"));
         assert.ok(complementary.html.includes("no equivale a efectivo recibido"));
         assert.ok(!complementary.html.includes("/app/cn-remittance-allocation/COMP-1"));
