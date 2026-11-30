@@ -18,7 +18,7 @@ def deposit(name, when, source, amount):
         allocation_detail=[dict(tipo='Aplicacion historica', aplicacion_id=source, importe_usd=amount)])
 
 
-def checkpoints(dates):
+def checkpoints(dates, *, settle_other=False):
     companies = ('EMPRESA', 'OTRA')
     sources = [application('A', 100), application('B', 50, person='2'), application('C', 80, 'OTRA')]
     imports = {company: dict(name=company, employer=company) for company in companies}
@@ -31,6 +31,8 @@ def checkpoints(dates):
         deposit('OCT', '2026-10-01', 'A', 15),
         deposit('FUTURE', '2026-12-01', 'A', 15),
     ]
+    if settle_other:
+        deposits.append(deposit('OTHER-PAID', '2026-09-15', 'C', 80))
     item = dict(name='ADJ', employer='EMPRESA', docstatus=1, category='Ajuste de aplicación',
         posting_date='2026-10-01', amount_usd=5, related_application='A', application_adjustment_usd=5)
     for day in sorted(set(dates)):
@@ -54,6 +56,25 @@ def test_company_summary_and_person_detail_follow_the_same_application_cohort():
     assert (first['client_number'], first['balance_usd']) == ('1', 10)
     assert (paid['client_number'], paid['expected_usd'], paid['balance_usd']) == ('2', 0, 0)
     assert [detail_total[field] for field, _ in report.METRICS] == [closed[field] for field, _ in report.METRICS]
+
+
+def test_only_pending_uses_cutoff_balance_in_both_views_and_totals():
+    filters = dict(application_month='2026-08', cutoff_date='2026-10-31', only_pending='1')
+    with (
+        patch.object(report, 'application_checkpoints', lambda dates: checkpoints(dates, settle_other=True)),
+        patch.object(report, 'nowdate', return_value='2026-11-30'),
+    ):
+        _, companies, _ = report.execute(filters)
+        _, people, _ = report.execute(dict(filters, view_mode=report.PERSON_VIEW))
+        _, settled, _ = report.execute(dict(filters, employer='OTRA'))
+
+    company, total = companies
+    assert company['employer'] == 'EMPRESA' and company['balance_usd'] == 10
+    assert total['_is_total'] and total['expected_usd'] == 70 and total['linked_next_usd'] == 40
+    person, person_total = people
+    assert person['client_number'] == '1' and person['balance_usd'] == 10
+    assert person_total['_is_total'] and person_total['applications'] == 1 and person_total['balance_usd'] == 10
+    assert settled == []
 
 
 def test_cutoff_inside_the_selected_month_leaves_later_coverages_at_zero():

@@ -4,7 +4,7 @@ from html import escape
 
 import frappe
 from frappe import _
-from frappe.utils import nowdate
+from frappe.utils import cint, nowdate
 
 from credinomina_reconciliation.accounting_client_summary import entries, explicit_collection_cash
 from credinomina_reconciliation.client_identity import name_key
@@ -181,6 +181,8 @@ def execute(filters=None):
 
     base, next_month, end = (positions[day] for day in (close, next_close, cutoff))
     rows = [_line(base.get(key), next_month.get(key), end.get(key)) for key in base.keys() | next_month.keys() | end.keys()]
+    if cint(filters.get('only_pending')):
+        rows = [row for row in rows if row['balance_usd'] is not None and row['balance_usd'] > ZERO]
     rows.sort(key=lambda row: (row['employer'] or '', row['client_name'] or '', row['client_number']))
     totals = dict(_is_total=True, employer=_('Total general'), usd_currency='USD',
                   applications=sum(row['applications'] for row in rows),

@@ -11,6 +11,8 @@ frappe.query_reports["Seguimiento Mensual de Aplicaciones"] = {
             fieldname: "view_mode", label: __("Vista"), fieldtype: "Select",
             options: "Resumen por empresa\nDetalle por persona", default: "Resumen por empresa",
         },
+        {fieldname: "only_pending", label: __("Solo pendientes"), fieldtype: "Check", default: 0,
+            description: __("Muestra las filas con saldo al corte mayor que cero.")},
     ],
     onload(report) {
         report.page.wrapper.addClass("cn-monthly-applications");
