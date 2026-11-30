@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
-let dialog, reloads = 0, calls = [], messages = [], loadCandidates = null;
+let dialog, reloads = 0, calls = [], messages = [], loadCandidates = null, confirmWithdrawal;
 const candidates = [.08, .10, .13, .16].map((amount, index) => ({name: `APP-${index}`, client_name: `<${index === 0 ? "José " : ""}Cliente ${index}>`,
     client_number: `000${index}`, loan_number: `${index}-1`, event_date: "2025-05-31", adjustable_usd: amount}));
 const context = vm.createContext({__: value => value, format_currency: String, setTimeout, frappe: {
@@ -20,6 +20,7 @@ const context = vm.createContext({__: value => value, format_currency: String, s
             loan_number: "1-1", application_adjustment_usd: .17}, ...candidates.map(row => ({related_application: row.name,
             related_import: "IMPORT/1", client_name: row.client_name, application_adjustment_usd: row.adjustable_usd}))] : {}};},
     msgprint: value => messages.push(value), show_alert() {},
+    confirm: (_message, callback) => {confirmWithdrawal = callback;},
 }});
 vm.runInContext(fs.readFileSync(path.join(__dirname, "../credinomina_reconciliation/conciliacion_credinomina/doctype/cn_complementary_item/cn_complementary_item.js"), "utf8"), context);
 const frm = {doc: {name: "ITEM", modified: "VERSION", docstatus: 1, category: "Ajuste de aplicación", employer: "EMP",
@@ -114,5 +115,24 @@ context.frm = frm;
     dialog.options.onhide();
     pending[4].resolve({message: candidates}); await loading;
     assert.equal(dialog.fields_dict.applications.df.data.length, 0, 'Closed dialogs discard late replies');
+
+    const buttons = {};
+    frm.get_perm = (_level, type) => type === "write";
+    frm.is_new = () => false;
+    frm.add_custom_button = (label, action) => {buttons[label] = action;};
+    frm.doc.review_action = "Ajuste de aplicación";
+    context.cn_add_withdraw_draft_distribution(frm);
+    assert.equal(buttons["Retirar distribución"], undefined);
+    frm.doc.docstatus = 0;
+    context.cn_add_withdraw_draft_distribution(frm);
+    buttons["Retirar distribución"]();
+    await confirmWithdrawal();
+    assert.ok(calls.at(-1).method.endsWith(".withdraw_draft_distribution"));
+    assert.deepEqual({...calls.at(-1).args}, {item_name: "ITEM", modified: "VERSION"});
+    assert.equal(reloads, 2);
+    delete buttons["Retirar distribución"];
+    frm.doc.related_application = "";
+    context.cn_add_withdraw_draft_distribution(frm);
+    assert.equal(buttons["Retirar distribución"], undefined);
     console.log("OK: distribución de 47 centavos entre cuatro aplicaciones, vínculo original, recarga y límite de remanente.");
 })().catch(error => {console.error(error); process.exitCode = 1;});

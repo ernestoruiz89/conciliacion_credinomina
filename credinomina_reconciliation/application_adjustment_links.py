@@ -181,16 +181,48 @@ def validate_additional(doc):
         doc.set(FIELD, frappe.as_json(rows))
 
 
+def _locked_item(item_name):
+    from credinomina_reconciliation.deposit_reconciliation import lock_cash_pool
+
+    owner = frappe.db.get_value("CN Complementary Item", item_name, "employer")
+    lock_cash_pool([owner] if owner else [])
+    doc = frappe.get_doc("CN Complementary Item", item_name, for_update=True)
+    doc.check_permission("write")
+    return doc
+
+
+@frappe.whitelist(methods=["POST"])
+def withdraw_draft_distribution(item_name, modified):
+    """Remove the draft selections through the normal document validation."""
+    doc = _locked_item(item_name)
+    if str(doc.modified) != str(modified):
+        frappe.throw(_("La partida cambió. Recárguela antes de retirar la distribución."))
+    if doc.docstatus != 0 or doc.category != CATEGORY or doc.review_action != CATEGORY:
+        frappe.throw(_("Solo se puede retirar la distribución de un ajuste de aplicación en borrador."))
+    removed = len(links(doc))
+    if not removed:
+        frappe.throw(_("El borrador no tiene una distribución para retirar."))
+
+    token = _writer.set(True)
+    try:
+        doc.update({
+            "related_application": "", "related_import": "", "application_adjustment_usd": 0,
+            "adjustment_periods": "[]", "adjustment_collection_rows": "[]", FIELD: "[]",
+        })
+        doc.save()
+    finally:
+        _writer.reset(token)
+    doc.add_comment("Comment", _("Se retiró la distribución del borrador. Aplicaciones desvinculadas: {0}.").format(removed))
+    return {"name": doc.name, "removed": removed}
+
+
 @frappe.whitelist(methods=["POST"])
 def distribute(item_name, rows, modified):
     """Append reviewed links atomically, preserving submitted links and cash."""
     from frappe.utils import now_datetime
     from credinomina_reconciliation import application_adjustments as adjustments
-    from credinomina_reconciliation.deposit_reconciliation import lock_cash_pool
-    owner = frappe.db.get_value("CN Complementary Item", item_name, "employer")
-    lock_cash_pool([owner] if owner else [])
-    doc = frappe.get_doc("CN Complementary Item", item_name, for_update=True)
-    doc.check_permission("write")
+
+    doc = _locked_item(item_name)
     if doc.docstatus == 1:
         doc.check_permission("submit")
     if str(doc.modified) != str(modified):

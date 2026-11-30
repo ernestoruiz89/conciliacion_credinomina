@@ -123,6 +123,43 @@ def test_draft_can_replace_its_pending_distribution_before_confirmation():
     reconcile.assert_not_called()
 
 
+def test_withdraw_draft_clears_every_selection_and_keeps_the_adjustment():
+    history = '[{"related_application":"B","application_adjustment_usd":0.08}]'
+    doc = document(docstatus=0, application_adjustment_history=history, adjustment_periods='["P"]',
+                   adjustment_collection_rows='["ROW"]', accounting_source_key="CORE")
+    previous = document(docstatus=0, application_adjustment_history=history)
+
+    def validate_save():
+        links.guard(doc, previous)
+        adjustments.validate_adjustment(doc)
+
+    doc.save.side_effect = validate_save
+    with setup(doc), patch.object(adjustments, "reconcile_adjustment") as reconcile:
+        result = links.withdraw_draft_distribution("ITEM", "VERSION")
+    assert result == {"name": "ITEM", "removed": 2}
+    assert links.links(doc) == []
+    assert (doc.related_import, doc.related_application, doc.application_adjustment_usd) == ("", "", 0)
+    assert doc.adjustment_periods == doc.adjustment_collection_rows == "[]"
+    assert doc.review_status == "Ajuste pendiente de completar"
+    assert doc.category == doc.review_action == links.CATEGORY
+    assert doc.period == "P" and doc.accounting_source_key == "CORE"
+    assert financial_balance(doc)["pending_usd"] == .64
+    doc.check_permission.assert_called_once_with("write")
+    doc.save.assert_called_once()
+    doc.add_comment.assert_called_once()
+    reconcile.assert_not_called()
+    assert not links._writer.get()
+
+
+@pytest.mark.parametrize(("status", "modified"), [(1, "VERSION"), (2, "VERSION"), (0, "STALE")])
+def test_withdraw_rejects_outdated_or_submitted_distributions(status, modified):
+    doc = document(docstatus=status)
+    with setup(doc), pytest.raises(ValueError):
+        links.withdraw_draft_distribution("ITEM", modified)
+    assert doc.related_application == "A"
+    doc.save.assert_not_called()
+
+
 def test_additional_link_also_protects_source_identity_from_deletion():
     doc = document(application_adjustment_history='[{"related_application":"B","application_adjustment_usd":0.08}]')
     previous = frappe._dict(employer="EMP", rows=[source("B", .08)])

@@ -611,6 +611,7 @@ frappe.ui.form.on("CN Complementary Item", {
                     || (frm.doc.docstatus === 1 && frm.doc.category === "Ajuste de aplicación" && frm.get_perm(0, "submit")))) {
             if (hasAvailable) frm.add_custom_button(__("Distribuir entre aplicaciones"), () => cn_distribute_applications(frm));
         }
+        cn_add_withdraw_draft_distribution(frm);
         cn_render_application_links(frm);
         if (frm.doc.docstatus === 0 && !frm.is_new()) {
             if (frm.doc.review_action === "Ajuste de aplicación" && frm.get_perm(0, "submit")) {
@@ -1541,6 +1542,32 @@ function cn_application_links(doc) {
     if (!Array.isArray(extra)) throw new Error("Historial inválido");
     return (doc.related_application ? [{related_application: doc.related_application, related_import: doc.related_import,
         application_adjustment_usd: doc.application_adjustment_usd, client_name: doc.client_name, loan_number: doc.loan_number}] : []).concat(extra);
+}
+
+function cn_add_withdraw_draft_distribution(frm) {
+    const doc = frm.doc;
+    if (frm.is_new() || doc.docstatus !== 0 || doc.category !== "Ajuste de aplicación" ||
+        doc.review_action !== "Ajuste de aplicación" || !frm.get_perm(0, "write")) return;
+    const history = doc.application_adjustment_history;
+    if (!doc.related_application && (!history || history === "[]")) return;
+    frm.add_custom_button(__("Retirar distribución"), () => {
+        const {name, modified} = frm.doc;
+        frappe.confirm(__("¿Retirar todas las aplicaciones vinculadas a este borrador? El tratamiento se conservará."), async () => {
+            if (frm.doc.name !== name || frm.doc.modified !== modified) {
+                frappe.msgprint(__("La partida cambió. Revísela antes de retirar la distribución."));
+                return;
+            }
+            if (frm.is_dirty()) await frm.save();
+            if (frm.doc.name !== name) return;
+            await frappe.call({
+                method: "credinomina_reconciliation.application_adjustment_links.withdraw_draft_distribution",
+                args: {item_name: name, modified: frm.doc.modified},
+                freeze: true,
+            });
+            if (frm.doc.name === name) await frm.reload_doc();
+            frappe.show_alert({message: __("Distribución retirada del borrador."), indicator: "green"});
+        });
+    });
 }
 
 async function cn_render_application_links(frm) {
