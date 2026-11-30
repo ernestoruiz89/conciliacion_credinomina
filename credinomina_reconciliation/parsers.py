@@ -481,6 +481,29 @@ def _records_from_header(rows: list[list[Any]], required_header: str) -> list[tu
     return records
 
 
+def _has_accounting_header(rows: list[list[Any]]) -> bool:
+    for row in rows:
+        headers = set(map(normalize_header, row))
+        if {"cuenta_contable", "fecha_aplica"} <= headers and headers & {"debito_del_mes", "credito_del_mes"}:
+            return True
+    return False
+
+
+def read_accounting_table(file_name: str, content: bytes) -> list[list[Any]]:
+    """Use the active ledger or the named sheet of the Movimiento Contable export."""
+    table = read_table(file_name, content)
+    if Path(file_name).suffix.lower() == ".xlsx" and not _has_accounting_header(table):
+        try:
+            named = read_table(file_name, content, sheet_name="Movimiento Contable")
+        except SourceFileError:
+            # The named sheet is optional for other accounting exports.
+            pass
+        else:
+            if _has_accounting_header(named):
+                return named
+    return table
+
+
 def _extract_reference(description: str, fallback: Any = None) -> str:
     match = re.search(r"\|\s*REF\s*:\s*([^|]+)\|", description, re.IGNORECASE)
     if match:
@@ -526,7 +549,7 @@ def _native_deposit_amount(description: str, fallback: Any) -> tuple[str, float]
 
 
 def parse_accounting_movements(file_name: str, content: bytes, *, allow_empty: bool = False) -> list[dict[str, Any]]:
-    table = read_table(file_name, content)
+    table = read_accounting_table(file_name, content)
     records = _records_from_header(table, "cuenta_contable")
     parsed = []
     original_rows = set()
@@ -634,7 +657,7 @@ def parse_accounting_movements(file_name: str, content: bytes, *, allow_empty: b
         if classification == DEPOSIT:
             from credinomina_reconciliation.deposit_evidence import extract_deposit
             parsed[-1].update(extract_deposit(record, description))
-    if not parsed and (not allow_empty or not any("cuenta_contable" in [normalize_header(cell) for cell in row] for row in table)):
+    if not parsed and (not allow_empty or not _has_accounting_header(table)):
         raise SourceFileError("No se encontraron movimientos contables con importe.")
     return parsed
 

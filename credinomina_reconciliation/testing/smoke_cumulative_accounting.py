@@ -5,7 +5,7 @@ import io
 import frappe
 
 from credinomina_reconciliation import bulk_accounting_import as bulk
-from credinomina_reconciliation.accounting_batch_store import creation_guard, save_state
+from credinomina_reconciliation.accounting_batch_store import creation_guard
 from credinomina_reconciliation.accounting_cumulative import guard_block
 
 
@@ -56,7 +56,7 @@ def run():
 
         original = [line("A", "APP"), line("C", "INTERNAL"), line("D", "BANK")]
         first = export(original, "-first")
-        options = dict(source_file=first.file_url, currency="USD", portfolio_snapshot=portfolio.name)
+        options = dict(source_file=first.file_url, currency="USD", portfolio_snapshot=portfolio.name, employer=company.name)
         with creation_guard():
             initial = bulk._plan(options)
             assert not initial["issues"], initial["issues"]
@@ -69,10 +69,9 @@ def run():
 
         added = [line("A", "APP"), line("C", "NEW-INTERNAL"), line("D", "NEW-BANK")]
         second = export(list(reversed(original)) + added, "-second")
-        save_state(marker + "-batch", {"status": "Completado", "source_months": ["2025-05"], "options": options})
         automatic = dict(options, source_file=second.file_url, cumulative_import=1)
         automatic_plan = bulk._plan(automatic)
-        assert automatic["previous_source_files"] == {"2025-05": first.file_url}
+        assert not automatic_plan["previous_sources"]
         assert len(automatic_plan["already_imported"]) == 3 and not automatic_plan["missing_origins"]
         assert sum(group["count"] for group in automatic_plan["groups"]) == 1
         updated = dict(options, source_file=second.file_url, previous_source_file=first.file_url, cumulative_import=1)
@@ -93,7 +92,7 @@ def run():
         assert not retry["groups"] and not retry["complementary"] and not retry["deposits"]
 
         third = export(added, "-third")
-        missing = bulk._plan(dict(updated, source_file=third.file_url, previous_source_file=second.file_url))
+        missing = bulk._plan(dict(automatic, source_file=third.file_url))
         assert len(missing["missing_origins"]) == 3, missing["missing_origins"]
         assert not missing["groups"] and not missing["complementary"] and not missing["deposits"]
         for doc in documents:

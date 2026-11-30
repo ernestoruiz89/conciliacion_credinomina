@@ -94,84 +94,24 @@ def _record_months(records):
     return sorted({str(row["event_date"])[:7] for row in records if row.get("event_date")})
 
 
-def _latest_month_sources(options, months):
-    """Find the most recent completed, readable bulk export for each month."""
-    from credinomina_reconciliation.accounting_batch_store import BATCH, MUTEX
-
-    selected = {}
-    for batch in frappe.get_all(BATCH, filters={"name": ["!=", MUTEX]},
-                                fields=["name", "source_file", "state_json"],
-                                order_by="creation desc", limit_page_length=0):
-        if len(selected) == len(months):
-            break
-        if not batch.source_file or batch.source_file == options["source_file"]:
-            continue
-        try:
-            runtime = json.loads(batch.state_json or "{}")
-        except (TypeError, ValueError):
-            continue
-        if runtime.get("status") != "Completado":
-            continue
-        pending = set(months) - selected.keys()
-        known_months = runtime.get("source_months")
-        if known_months is not None and not pending.intersection(known_months):
-            continue
-        try:
-            configuration = json.loads(frappe.db.get_value(BATCH, batch.name, "configuration_json") or "{}")
-        except (TypeError, ValueError):
-            continue
-        previous_options = configuration.get("options") or {}
-        if ("cumulative_import" in previous_options and not cint(previous_options["cumulative_import"])
-                or previous_options.get("currency") != options["currency"]
-                or clean_text(previous_options.get("employer")) != clean_text(options.get("employer"))):
-            continue
-        try:
-            file_doc, content = _file(batch.source_file)
-            candidate_months = known_months if known_months is not None else _record_months(
-                parse_accounting_movements(file_doc.file_name, content, allow_empty=True))
-        except (frappe.PermissionError, SourceFileError):
-            continue
-        for month in sorted(pending.intersection(candidate_months)):
-            selected[month] = batch.source_file
-    return selected
-
-
 def _previous_export(options, records):
-    """Resolve and pin the monthly comparison before confirmation/retry."""
-    months = _record_months(records)
-    override = options.get("previous_source_file")
-    if override:
-        selected = {month: override for month in months}
-        urls = [override]
-    else:
-        if "previous_source_files" not in options:
-            options["previous_source_files"] = _latest_month_sources(options, months)
-        selected = options["previous_source_files"]
-        if not isinstance(selected, dict) or set(selected) - set(months):
-            raise SourceFileError("Cambió el período del archivo. Genere un nuevo análisis para seleccionar el acumulado anterior.")
-        urls = list(dict.fromkeys(selected[month] for month in sorted(selected)))
-
-    previous_records, hashes, sources, covered_months = [], [], [], set()
-    for url in urls:
-        previous_file, previous_content = _file(url)
-        parsed = apply_accounting_currency_override(
-            parse_accounting_movements(previous_file.file_name, previous_content, allow_empty=True),
-            options["currency"], options.get("manual_fx_rate", 0))
-        if len(parsed) > MAX_MOVEMENTS:
-            raise SourceFileError("El archivo anterior supera el límite de 100,000 movimientos. Divida ambos reportes con el mismo alcance.")
-        available = set(_record_months(parsed))
-        if not override:
-            assigned = {month for month, source in selected.items() if source == url}
-            parsed = [row for row in parsed if str(row.get("event_date"))[:7] in assigned]
-            available.intersection_update(assigned)
-        previous_records.extend(parsed)
-        if len(previous_records) > MAX_MOVEMENTS:
-            raise SourceFileError("Los archivos anteriores reúnen más de 100,000 movimientos. Divida la carga por meses.")
-        digest = file_sha256(previous_content)
-        hashes.append(f"{url}:{digest}")
-        sources.append({"file_name": previous_file.file_name, "months": sorted(available)})
-        covered_months.update(available)
-    return previous_records, source_key(*sorted(hashes)) if hashes else "", sources, sorted(set(months) - covered_months)
+    """Optional evidence supplied by the operator, for example for an empty file."""
+    url = options.get("previous_source_file")
+    if not url:
+        return [], "", []
+    previous_file, content = _file(url)
+    previous = apply_accounting_currency_override(
+        parse_accounting_movements(previous_file.file_name, content, allow_empty=True),
+        options["currency"], options.get("manual_fx_rate", 0))
+    if len(previous) > MAX_MOVEMENTS:
+        raise SourceFileError("El archivo anterior supera el límite de 100,000 movimientos. Divida ambos reportes con el mismo alcance.")
+    if records:
+        from credinomina_reconciliation.accounting_cumulative import posting_scope, registered_scopes
+        scopes = registered_scopes(records)
+        previous = [row for row in previous if posting_scope(row) in scopes]
+    return previous, source_key(f"{url}:{file_sha256(content)}"), [
+        {"file_name": previous_file.file_name, "months": _record_months(previous)}
+    ]
 
 
 def _plan(options):
@@ -206,11 +146,11 @@ def _plan(options):
         seen_evidence.add(key)
     identify_lines(records, file_hash)
     comparison = None
-    previous_sources, months_without_previous = [], []
+    previous_sources = []
     if cint(options.get("cumulative_import")):
-        previous_records, previous_hash, previous_sources, months_without_previous = _previous_export(options, records)
-        from credinomina_reconciliation.accounting_cumulative import compare, live_origins
-        comparison = compare(records, previous_records, live_origins(records + previous_records), file_hash)
+        previous_records, previous_hash, previous_sources = _previous_export(options, records)
+        from credinomina_reconciliation.accounting_cumulative import compare_registered
+        comparison = compare_registered(records, previous_records, file_hash, employer=fallback)
         records = comparison["records"]
         comparison["previous_file_hash"] = previous_hash
     # Preview must never create clients or modify portfolio/master documents.
@@ -272,7 +212,7 @@ def _plan(options):
             plan["complementary"].append(row)
     plan.update(file_hash=file_hash, file_name=file_doc.file_name, source_months=source_months,
                 cumulative_import=bool(cint(options.get("cumulative_import"))),
-                previous_sources=previous_sources, months_without_previous=months_without_previous)
+                previous_sources=previous_sources)
     if comparison is not None:
         plan["already_imported"].extend(comparison["already_imported"])
         plan["issues"].extend(comparison["issues"])
@@ -289,8 +229,8 @@ def _summary(plan):
         "file_hash": plan.get("file_hash"),
         "previous_file_hash": plan.get("previous_file_hash"),
         "cumulative_import": plan.get("cumulative_import", False),
+        "source_months": plan.get("source_months", []),
         "previous_sources": plan.get("previous_sources", []),
-        "months_without_previous": plan.get("months_without_previous", []),
         "missing_origins": plan.get("missing_origins", [])[:100],
         "missing_origins_count": len(plan.get("missing_origins", [])),
         "sections": {key: _identification_summary(plan, unidentified)

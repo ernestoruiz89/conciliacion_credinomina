@@ -9,7 +9,7 @@ from frappe.utils import escape_html, now_datetime
 
 from credinomina_reconciliation.accounting_batch_store import BATCH, BLOCK, dumps, ensure_mutex, insert_internal, lock_creation
 from credinomina_reconciliation.accounting_cumulative import (
-    COMPLEMENT, DEPOSIT, IMPORT, comparable_scopes, compare, fingerprint, live_origins,
+    COMPLEMENT, DEPOSIT, IMPORT, compare_registered, fingerprint,
 )
 from credinomina_reconciliation.accounting_evidence import evidence_signature, verified_accumulated_removal
 from credinomina_reconciliation.parsers import (
@@ -87,7 +87,7 @@ def _source(doc, case):
     return row
 
 
-def _still_absent(state, case):
+def _still_absent(state, case, origin):
     from credinomina_reconciliation.bulk_accounting_import import _file, _previous_export
     options = dict(state["options"])
     file, content = _file(options["source_file"])
@@ -97,12 +97,10 @@ def _still_absent(state, case):
     records = apply_accounting_currency_override(
         parse_accounting_movements(file.file_name, content, allow_empty=True),
         options["currency"], options.get("manual_fx_rate", 0))
-    previous, previous_hash, *_coverage = _previous_export(options, records)
+    previous, previous_hash, _sources = _previous_export(options, records)
     if previous_hash != state["summary"].get("previous_file_hash"):
-        frappe.throw(_("Cambió el archivo anterior. Vuelva a analizar la carga."))
-    scopes = comparable_scopes(records, previous)
-    current, original = ([row for row in rows if fingerprint(row) == case["signature"]] for rows in (records, previous))
-    matches = compare(current, original, live_origins(current + original), digest, verified_scopes=scopes)["missing_origins"]
+        frappe.throw(_("Cambió la referencia del análisis. Vuelva a analizar la carga."))
+    matches = compare_registered(records, previous, digest, employer=options.get("employer", ""), origin=origin)["missing_origins"]
     if not any(row["origin_name"] == case["origin_name"] and row["origin_key"] == case["origin_key"]
                and row["doctype"] == case["doctype"] and row["document"] == case["document"]
                and row["verified_scope"] and row["mirrors"] == case["mirrors"] for row in matches):
@@ -267,7 +265,7 @@ def withdraw_missing_origin(token: str, index: int, modified: str, reason: str):
     if str(doc.modified) != modified:
         frappe.throw(_("El documento cambió. Vuelva a revisar el movimiento."))
     row = _source(doc, case)
-    _still_absent(state, case)
+    _still_absent(state, case, row)
     details, periods = _review_document(doc, row, case)
     if details["blockers"]:
         frappe.throw("<br>".join(escape_html(message) for message in details["blockers"]))

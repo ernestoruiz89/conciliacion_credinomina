@@ -185,13 +185,13 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, "../credinomina_reconciliat
     dialog.secondary();
     autoPrevious = true;
     Object.assign(state.summary, {cumulative_import: true, missing_origins_count: 620, deposit_count: 0,
-        previous_sources: [{file_name: "<anterior>.xlsx", months: ["2026-10"]}], months_without_previous: ["2026-11"],
+        previous_sources: [], source_months: ["2026-10"],
         complementary_count: 0, rows: 2, missing_origins: [{doctype: "CN Remittance Allocation", document: "DEP/ORIGIN", origin_name: "ORIGIN",
             row: 2, employer: "<Empresa>", voucher: "<script>", event_date: "2026-10-15", currency: "USD", debit: 0, credit: 100}]});
     await dialog.primary();
     assert.equal(dialog.values.previous_source_files, undefined, "Internal month selection must not become a dialog field");
-    assert.ok(html.includes("&lt;anterior&gt;.xlsx (2026-10)"));
-    assert.ok(html.includes("2026-11") && html.includes("no se pueden señalar ausencias"));
+    assert.ok(html.includes("movimientos ya registrados"));
+    assert.ok(html.includes("Meses del nuevo archivo") && html.includes("2026-10"));
     assert.equal(dialog.label, "Volver a analizar", "A blocked preview cannot confirm even with new rows");
     assert.ok(html.includes("Carga bloqueada por movimientos ausentes") && html.includes("Revisar retiro"));
     assert.ok(html.includes("Descargar lista completa (CSV)"));

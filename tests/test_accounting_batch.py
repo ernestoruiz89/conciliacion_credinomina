@@ -1,6 +1,9 @@
+import io
 import unittest
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime
+
+from openpyxl import Workbook
 
 from credinomina_reconciliation.accounting_batch import accounting_group_csv, accounting_source_records, group_applications, movement_key
 from credinomina_reconciliation.parsers import apply_accounting_currency_override, parse_accounting_movements, read_table
@@ -19,6 +22,52 @@ def movement(**kwargs):
 
 
 class AccountingBatchTest(unittest.TestCase):
+    def test_movimiento_contable_export_can_be_loaded_with_another_sheet_active(self):
+        workbook = Workbook()
+        workbook.active.title = "Resumen"
+        workbook.active.append(["Cuenta Contable", "Fecha Aplica", "Saldo Final"])
+        workbook.active.append(["160209013004", datetime(2026, 10, 31), 1000])
+        source = workbook.create_sheet("Movimiento Contable")
+        source.append([
+            "Movimiento (Parent)", "Fecha Aplica", "Cuenta Contable", "Descripción Cuenta",
+            "Descripción", "Estado", "TMov", "TDoc", "No. Cmpte", "No. Ref", "Débito del Mes",
+            "Crédito del Mes", "Movimiento General", "Cod. Sucursal", "Descripción Sucursal",
+            "Cod. Fuente", "Num. Auxiliar", "Clasificador", "Elemento",
+        ])
+        source.append([
+            "MC-2026-10-31", datetime(2026, 10, 15), "160209013004", "CRÉDITOS DE CONVENIO M.E.",
+            "PRESTAMO 0011122-1 NO. DOCUM 111 CLIENTE ANA EJEMPLO PAGO APLICADO MEDIANTE COBRANZA # 23",
+            "Mayorizado", "12", "05", "0010123", "000111", 824.78, 0, -824.78,
+            "001", "CASA MATRIZ", "01", "000000", "00", "0000",
+        ])
+        source.append([
+            "MC-2026-10-31", datetime(2026, 10, 15), "160209013004", "CRÉDITOS DE CONVENIO M.E.",
+            "C$824.78 DEPOSITO POR: CONVENIO EMPRESA A EN LA CUENTA BAC 6906 C$ EL DIA 15/10/2026",
+            "Mayorizado", "02", "12", "0010124", "000222", 0, 824.78, 824.78,
+            "001", "CASA MATRIZ", "01", "000000", "00", "0000",
+        ])
+        stream = io.BytesIO()
+        workbook.save(stream)
+        file_name = "Movimiento Contable_2026-10-01_2026-10-31_160209013004.xlsx"
+        content = stream.getvalue()
+
+        records = parse_accounting_movements(file_name, content)
+        self.assertEqual([row["event_type"] for row in records], ["Aplicacion", "Deposito"])
+        application, deposit = records
+        self.assertEqual(application["event_date"], date(2026, 10, 15))
+        self.assertEqual(application["source_debit"], 824.78)
+        self.assertEqual((application["voucher"], application["accounting_reference"]), ("0010123", "000111"))
+        self.assertEqual(deposit["bank_deposit_reference"], "000222")
+        self.assertEqual(deposit["source_credit"], 824.78)
+
+        original = accounting_source_records(file_name, content)
+        self.assertEqual(list(original), [2, 3])
+        self.assertEqual(original[2]["movimiento_parent"], "MC-2026-10-31")
+        individual = accounting_group_csv(original, [application])
+        [reimported] = parse_accounting_movements("individual.csv", individual)
+        self.assertEqual(reimported["source_row"], 2)
+        self.assertEqual(reimported["accounting_source_key"], application["accounting_source_key"])
+
     def test_group_csv_preserves_original_money_identifiers_and_extra_columns(self):
         raw = {
             25: {"cuenta_contable": "123", "fecha_aplica": datetime(2025, 4, 15, 12),

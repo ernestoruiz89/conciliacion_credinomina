@@ -6,7 +6,9 @@ import csv
 import io
 
 from credinomina_reconciliation.employer_naming import AccountingEmployerResolver, UNIDENTIFIED_EMPLOYER
-from credinomina_reconciliation.parsers import SourceFileError, clean_text, source_key, read_table, _records_from_header
+from credinomina_reconciliation.parsers import (
+    SourceFileError, clean_text, source_key, read_accounting_table, _records_from_header,
+)
 from credinomina_reconciliation.reconciliation import duplicate_business_key
 from credinomina_reconciliation.rounding import sum_money
 
@@ -19,7 +21,7 @@ def movement_key(record):
 def accounting_source_records(file_name, content):
     """Index by original evidence row, including previously filtered/grouped CSVs."""
     result = {}
-    for number, values in _records_from_header(read_table(file_name, content), "cuenta_contable"):
+    for number, values in _records_from_header(read_accounting_table(file_name, content), "cuenta_contable"):
         original = clean_text(values.get("cn_fila_origen"))
         if original and (not original.isascii() or not original.isdigit() or int(original) <= 0):
             raise SourceFileError(f"Fila {number}: CN_FILA_ORIGEN debe ser un entero positivo.")

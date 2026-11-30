@@ -93,17 +93,23 @@ def test_guard_stops_an_overlapping_different_file_between_committed_blocks():
         cumulative.guard_block(plan)
 
 
-def test_live_origins_deduplicates_complement_deposit_sources_and_parent_mirrors():
+@pytest.mark.parametrize("register_absence", [False, True])
+def test_live_origins_deduplicates_complement_deposit_sources_and_parent_mirrors(register_absence):
     item = frappe._dict(origin(2, "Ajuste", name="ITEM", source_date="2026-10-15", source_voucher="00101739"))
     source = frappe._dict({**item, "name": "CHILD", "parent": "MANUAL", "source_loan_number": "11762-1"})
-    deposit = frappe._dict({**source, "name": "MANUAL"})
+    deposit = frappe._dict({**source, "name": "MANUAL", "employer": "OTHER"})
     def query(doctype, **kwargs):
         return {"CN Source Row": [], cumulative.COMPLEMENT: [item], "CN Deposit Accounting Source": [source],
                 cumulative.DEPOSIT: [deposit]}[doctype]
     with patch.object(frappe, "get_all", side_effect=query), patch.object(frappe, "get_list", side_effect=lambda _, **kw: kw["filters"]["name"][1]):
-        result = cumulative.live_origins([movement(2, "Ajuste")])
+        if register_absence:
+            current = [movement(2, voucher="PRESENT")]
+            result = cumulative.live_origins(current, registry_scopes=cumulative.registered_scopes(current), employer="EMP")
+        else:
+            result = cumulative.live_origins([movement(2, "Ajuste")])
     assert len(result) == 1
     assert result[0]["document"] == "ITEM"
+    assert result[0]["mirrors"] == [{"doctype": cumulative.DEPOSIT, "document": "MANUAL"}]
 
 
 def test_hidden_matching_evidence_cannot_be_imported_again():
@@ -136,76 +142,47 @@ def test_real_bulk_plan_filters_all_three_types_before_creation():
     assert all("_cumulative_baseline" in row for row in plan["complementary"] + plan["deposits"])
 
 
-def test_auto_previous_export_selects_latest_completed_file_per_month_and_pins_it():
-    import json
-
-    def batch(name, months, status="Completado"):
-        return frappe._dict(name=name, source_file=name + ".csv",
-                            state_json=json.dumps({"status": status, "source_months": months}))
-
-    candidates = [batch("current", ["2026-09", "2026-10"]),
-                  batch("unfinished", ["2026-10"], "Vista previa"),
-                  batch("incremental", ["2026-10"]),
-                  batch("october", ["2026-10"]), batch("wrong-currency", ["2026-09"]),
-                  batch("september", ["2026-09", "2026-10"]), batch("old-october", ["2026-10"])]
-    files = {
-        "october.csv": [movement(event_date="2026-10-15")],
-        "september.csv": [movement(event_date="2026-09-15"), movement(event_date="2026-10-15")],
-    }
-    def configuration(_, name, field):
-        assert field == "configuration_json"
-        return json.dumps({"options": {"currency": "NIO" if name == "wrong-currency" else "USD",
-                                       "employer": "", "cumulative_import": int(name != "incremental")}})
-    options = {"source_file": "current.csv", "currency": "USD", "employer": ""}
-    with patch.object(frappe, "get_all", return_value=candidates), \
-         patch.object(frappe, "db", Mock(get_value=Mock(side_effect=configuration))), \
-         patch.object(bulk, "_file", side_effect=lambda url: (frappe._dict(file_name=url), url.encode())), \
-         patch.object(bulk, "parse_accounting_movements", side_effect=lambda name, _, **kw: deepcopy(files[name])):
-        previous, digest, sources, uncovered = bulk._previous_export(options, [
-            movement(event_date="2026-09-20"), movement(event_date="2026-10-20")])
-        assert options["previous_source_files"] == {"2026-10": "october.csv", "2026-09": "september.csv"}
-        assert {row["event_date"] for row in previous} == {"2026-09-15", "2026-10-15"}
-        assert len(previous) == 2, "The October row from the older September export is outside its selected month"
-        assert digest and not uncovered
-        assert {source["file_name"] for source in sources} == {"october.csv", "september.csv"}
-    with patch.object(bulk, "_latest_month_sources", side_effect=AssertionError("Selection changed")), \
-         patch.object(bulk, "_file", side_effect=lambda url: (frappe._dict(file_name=url), url.encode())), \
-         patch.object(bulk, "parse_accounting_movements", side_effect=lambda name, _, **kw: deepcopy(files[name])):
-        replay, replay_digest, _, _ = bulk._previous_export(options, [
-            movement(event_date="2026-09-20"), movement(event_date="2026-10-20")])
-    assert replay == previous and replay_digest == digest
-
-
-def test_auto_previous_export_reports_months_without_completed_history():
-    options = {"source_file": "new.csv", "currency": "USD"}
-    with patch.object(frappe, "get_all", return_value=[]):
-        previous, digest, sources, uncovered = bulk._previous_export(options, [movement(event_date="2026-11-15")])
-    assert options["previous_source_files"] == {}
+def test_preview_finds_registered_absences_without_consulting_previous_files():
+    current = [movement(11, voucher="PRESENT", event_date="2026-10-31")]
+    old_voucher = origin(2, name="absent", voucher="DISAPPEARED", event_date="2026-10-01")
+    matched = origin(11, voucher="PRESENT", event_date="2026-10-31")
+    options = {"source_file": "new.csv", "currency": "USD", "previous_source_files": {"2026-10": "legacy.csv"}}
+    with patch.object(bulk, "_file") as load_file:
+        previous, digest, sources = bulk._previous_export(options, current)
+        load_file.assert_not_called()
     assert not previous and not digest and not sources
-    assert uncovered == ["2026-11"]
+
+    with patch.object(cumulative, "live_origins", return_value=[old_voucher, matched]) as originals:
+        result = cumulative.compare_registered(current, previous, "new")
+    assert originals.call_args.kwargs["registry_scopes"] == {("2026-10", "160209013004", "USD"): "2026-10-31"}
+    assert [row["voucher"] for row in result["already_imported"]] == ["PRESENT"]
+    [missing] = result["missing_origins"]
+    assert missing["voucher"] == "DISAPPEARED" and missing["verified_scope"]
+    assert not result["records"]
 
 
-def test_auto_previous_export_reads_month_from_older_batch_without_month_metadata():
-    import json
-
-    legacy = frappe._dict(name="legacy", source_file="legacy.csv", state_json=json.dumps({"status": "Completado"}))
-    options = {"source_file": "new.csv", "currency": "USD"}
-    with patch.object(frappe, "get_all", return_value=[legacy]), \
-         patch.object(frappe, "db", Mock(get_value=Mock(return_value=json.dumps({"options": {"currency": "USD"}})))), \
-         patch.object(bulk, "_file", return_value=(frappe._dict(file_name="legacy.csv"), b"legacy")), \
-         patch.object(bulk, "parse_accounting_movements", return_value=[movement(event_date="2026-10-15")]):
-        previous, _, sources, uncovered = bulk._previous_export(options, [movement(event_date="2026-10-20")])
-    assert options["previous_source_files"] == {"2026-10": "legacy.csv"}
-    assert len(previous) == 1 and sources[0]["months"] == ["2026-10"] and not uncovered
+def test_scope_excludes_other_months_accounts_currencies_and_later_postings():
+    current = [movement(11, event_date="2026-10-20", voucher="PRESENT")]
+    registered = [
+        origin(2, voucher="OLD", event_date="2026-10-02"),
+        origin(3, voucher="NOVEMBER", event_date="2026-11-02"),
+        origin(4, voucher="LATER", event_date="2026-10-21"),
+        origin(5, voucher="ANOTHER ACCOUNT", source_account="123"),
+        origin(6, voucher="NIO", source_currency="NIO"),
+        origin(7, voucher="ANOTHER EMPLOYER", employer="OTHER"),
+        origin(8, voucher="WITHOUT SOURCE", source_file_hash=""),
+    ]
+    with patch.object(cumulative, "live_origins", return_value=registered):
+        result = cumulative.compare_registered(current, [], "new", employer="EMP")
+    assert [row["voucher"] for row in result["missing_origins"]] == ["OLD"]
 
 
 def test_manual_previous_export_still_supports_empty_current_report():
     options = {"source_file": "empty.csv", "currency": "USD", "previous_source_file": "old.csv"}
     with patch.object(bulk, "_file", return_value=(frappe._dict(file_name="old.csv"), b"old")), \
          patch.object(bulk, "parse_accounting_movements", return_value=[movement()]):
-        previous, digest, sources, uncovered = bulk._previous_export(options, [])
+        previous, digest, sources = bulk._previous_export(options, [])
     assert len(previous) == 1 and digest and sources[0]["file_name"] == "old.csv"
-    assert not uncovered
 
 
 def test_full_absence_report_is_durable_beyond_first_hundred_rows():
@@ -299,18 +276,24 @@ def test_legacy_absence_summary_cannot_authorize_a_withdrawal():
             review._case("token", 0, {"summary": {"missing_origins_count": 1}})
 
 
-def test_withdrawal_rejects_reappearing_movement_before_removing_documents():
-    current = [movement(20, voucher="OTHER"), movement(30)]
-    original = [movement(2)]
-    case = {"signature": cumulative.fingerprint(original[0]), "origin_name": "source", "origin_key": "old-2"}
+@pytest.mark.parametrize("reappears", [False, True])
+def test_withdrawal_checks_the_registry_against_the_new_export(reappears):
+    current = [movement(20, voucher="OTHER")]
+    old = origin(2, name="source")
+    if reappears:
+        current.append(movement(30))
+    case = {"signature": cumulative.fingerprint(old), "origin_name": "source", "origin_key": "old-2",
+            "doctype": old["doctype"], "document": old["document"], "mirrors": []}
     options = {"source_file": "new.xlsx", "currency": "USD"}
-    state = {"options": options, "summary": {"file_hash": review.file_sha256(b"test"), "previous_file_hash": "old"}}
+    state = {"options": options, "summary": {"file_hash": review.file_sha256(b"test"), "previous_file_hash": ""}}
     with patch.object(bulk, "_file", return_value=(frappe._dict(file_name="new.xlsx"), b"test")), \
-         patch.object(bulk, "_previous_export", return_value=(original, "old", [], [])), \
          patch.object(review, "parse_accounting_movements", return_value=current), \
-         patch.object(review, "live_origins", return_value=[origin(2, name="source")]):
-        with pytest.raises(frappe.ValidationError, match="ya no se puede comprobar"):
-            review._still_absent(state, case)
+         patch.object(cumulative, "live_origins", return_value=[old]):
+        if reappears:
+            with pytest.raises(frappe.ValidationError, match="ya no se puede comprobar"):
+                review._still_absent(state, case, old)
+        else:
+            review._still_absent(state, case, old)
 
 
 def test_withdrawal_saves_audit_for_one_row_and_retains_the_rest_of_the_import():

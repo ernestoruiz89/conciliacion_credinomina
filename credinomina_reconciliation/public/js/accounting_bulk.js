@@ -17,12 +17,13 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
         title: __("Carga masiva de movimientos contables"), size: "extra-large",
         fields: [
             {fieldtype: "HTML", options: `<p>${__("Cargue un archivo de varios meses. Se creará una importación por empresa y fecha exacta de aplicación. La contabilidad de depósitos se vinculará a los registros existentes cuando la coincidencia sea única y completa, conservando su conciliación.")}</p>`},
-            {fieldtype: "Attach", fieldname: "source_file", label: __("Archivo de movimientos contables"), reqd: 1},
+            {fieldtype: "Attach", fieldname: "source_file", label: __("Archivo de movimientos contables"), reqd: 1,
+                description: __("Puede adjuntar directamente el Excel del reporte Movimiento Contable.")},
             {fieldtype: "Check", fieldname: "cumulative_import", label: __("Archivo acumulado (conservar movimientos ya registrados)"), default: 1,
-                description: __("Se comparará con la última carga acumulada completada de cada mes, de la misma moneda y empresa predeterminada. Desmárquela si el archivo solo contiene movimientos nuevos.")},
+                description: __("Se comparará con los movimientos registrados del mismo mes, cuenta y moneda hasta la última fecha de cada corte. Desmárquela si el archivo solo contiene movimientos nuevos.")},
             {fieldtype: "Attach", fieldname: "previous_source_file", label: __("Archivo acumulado anterior (opcional)"),
                 depends_on: "eval:doc.cumulative_import",
-                description: __("Úselo solo para elegir manualmente otro reporte completo del mismo alcance y moneda, o si el nuevo archivo está vacío. No seleccione el CSV individual de una empresa.")},
+                description: __("Sirve como respaldo adicional, por ejemplo si el nuevo corte está vacío. Adjunte un reporte completo del mismo alcance y moneda.")},
             {fieldtype: "Select", fieldname: "currency", label: __("Moneda del archivo"), options: "\nUSD\nNIO", reqd: 1},
             {fieldtype: "Float", fieldname: "manual_fx_rate", label: __("Tipo de cambio C$ por US$"), precision: 8,
                 depends_on: "eval:doc.currency == 'NIO'", mandatory_depends_on: "eval:doc.currency == 'NIO'",
@@ -227,10 +228,13 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
         lastSummary = summary;
         previewRows = new Map();
         let html = `<p><strong>${__("Importaciones nuevas")}: ${summary.group_count ?? summary.groups.length} · ${__("Aplicaciones nuevas")}: ${summary.rows} · ${__("Partidas en revisión")}: ${summary.complementary_count || 0}</strong></p>`;
-        if (summary.cumulative_import) html += `<p class="alert alert-info">${__("Actualización acumulada: las coincidencias conservan sus documentos y conciliación. La carga se detiene si hay movimientos ausentes por revisar.")}</p>`;
-        if (summary.previous_sources?.length) html += `<p><strong>${__("Archivos anteriores considerados")}</strong>: ${summary.previous_sources.map(source =>
+        if (summary.cumulative_import) {
+            html += `<p class="alert alert-info">${__("El acumulado se cotejó con los movimientos ya registrados. La carga se detiene si hay movimientos ausentes por revisar.")}</p>`;
+            if (summary.source_months?.length) html += `<p><strong>${__("Meses del nuevo archivo")}</strong> ${esc(summary.source_months.join(", "))}</p>`;
+            if (!Array.isArray(summary.source_months)) html += `<p class="alert alert-warning">${__("Vuelva a analizar para cotejar el archivo con los movimientos registrados.")}</p>`;
+        }
+        if (summary.previous_sources?.length) html += `<p><strong>${__("Archivo anterior considerado")}</strong> ${summary.previous_sources.map(source =>
             `${esc(source.file_name)}${source.months?.length ? ` (${esc(source.months.join(", "))})` : ""}`).join("; ")}</p>`;
-        if (summary.months_without_previous?.length) html += `<p class="alert alert-warning">${__("No se encontró una carga anterior completada para")}: ${esc(summary.months_without_previous.join(", "))}. ${__("Los movimientos ya registrados se conservan, pero no se pueden señalar ausencias de esos meses.")}</p>`;
         html += missingOrigins(summary, true);
         if (choicesDirty) html += `<p class="alert alert-warning">${__("Hay selecciones de empresa sin analizar. Pulse Nuevo análisis y luego Analizar archivo para reagrupar antes de importar.")}</p>`;
         if (Object.keys(choices).length) html += `<p>${__("Empresas seleccionadas manualmente")}: ${Object.keys(choices).length} <button type="button" class="btn btn-xs btn-default cn-clear-employers">${__("Quitar selecciones de empresa")}</button></p>`;
@@ -352,7 +356,7 @@ frappe.credinomina.openAccountingBulk = function (onComplete) {
         }
     });
     function setPreviewAction(summary) {
-        if (summary?.missing_origins_count) {
+        if (summary?.missing_origins_count || (summary?.cumulative_import && !Array.isArray(summary.source_months))) {
             dialog.set_primary_action(__("Volver a analizar"), preview);
             dialog.get_primary_btn().prop("disabled", false);
             return;

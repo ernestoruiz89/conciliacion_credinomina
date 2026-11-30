@@ -421,13 +421,11 @@ para subir un archivo con aplicaciones de varios meses o empresas:
 
 Para actualizar un reporte que contiene los movimientos anteriores más los nuevos,
 mantenga **Archivo acumulado (conservar movimientos ya registrados)**. El sistema
-elige automáticamente el último archivo de una carga masiva completada para cada
-mes presente en el reporte, con la misma moneda y empresa predeterminada. La vista
-previa muestra cuáles archivos anteriores se consideraron. Si necesita comparar
-con otro reporte, puede indicarlo en **Archivo acumulado anterior (opcional)**;
-debe ser completo y tener el mismo alcance y moneda. Si un mes no tiene carga
-anterior completada, se conservan las coincidencias ya registradas, pero no se
-pueden señalar movimientos ausentes de ese mes. No elimine las cargas anteriores.
+coteja el reporte con los movimientos registrados por mes, cuenta y moneda,
+desde el inicio de cada mes hasta la última fecha de cada corte. Si indica una
+empresa predeterminada, la revisión de ausencias se limita a esa empresa.
+**Archivo acumulado anterior (opcional)** sirve como respaldo adicional, por
+ejemplo si el nuevo corte está vacío. Adjunte un reporte del mismo alcance y moneda.
 La comparación conserva las aplicaciones, partidas complementarias y líneas de
 depósitos que ya existen, incluidos sus identificadores, tratamientos y conciliación. Solo crea
 las ocurrencias adicionales; dos líneas idénticas presentes en el reporte siguen
@@ -435,11 +433,11 @@ siendo dos movimientos. Se comparan fecha, cuenta, moneda, asiento, referencia,
 débito, crédito, descripción, TMOV/TDOC y crédito del cliente, sin depender del
 nombre del archivo ni del orden de las filas. Una tasa distinta requiere revisión.
 
-**Movimientos anteriores ausentes** muestra los orígenes guardados que estaban en
-el archivo anterior y faltan en el nuevo. La lista completa se descarga en CSV,
-también después de terminar la carga. Una ausencia puede indicar anulación,
-corrección o cambio de filtros del core: **no elimina, cancela ni modifica saldos**.
-Revise cada documento antes de decidir su tratamiento. Si disminuye el número de
+**Carga bloqueada por movimientos ausentes** muestra los orígenes registrados que
+faltan en el nuevo acumulado. La lista se puede descargar en CSV. Una ausencia
+puede indicar una anulación, una corrección o un cambio de filtros del core.
+Use **Revisar retiro** y compruebe los vínculos antes de retirar cada movimiento.
+Si disminuye el número de
 líneas idénticas, la lista señala candidatos y advierte que debe verificarse cuál
 corresponde. Para una primera carga o un archivo que contiene exclusivamente
 movimientos nuevos, desmarque **Archivo acumulado**.
