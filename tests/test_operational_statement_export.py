@@ -13,7 +13,7 @@ from credinomina_reconciliation.conciliacion_credinomina.report.estado_de_cuenta
 
 @pytest.fixture(autouse=True)
 def date_formats():
-    with patch('frappe.utils.xlsxutils.get_excel_date_format', return_value=('DD/MM/YYYY', 'HH:MM:SS')):
+    with patch('frappe.utils.xlsxutils.get_excel_date_format', create=True, return_value=('DD/MM/YYYY', 'HH:MM:SS')):
         yield
 
 

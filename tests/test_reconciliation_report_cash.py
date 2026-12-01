@@ -64,3 +64,40 @@ def test_saved_cash_that_disagrees_with_allocations_cannot_certify_a_zero_offset
     result = execute('Resumen', [100], signed_offset=0)
     row, = result[1]
     assert result[5] and row['deposit_usd'] is None and row['open_usd'] == 0
+
+
+@pytest.mark.parametrize('invalid_is_selected', [False, True])
+def test_bulk_cash_checks_only_ambiguous_deposits_with_the_original_lookup(invalid_is_selected):
+    periods = [dict(name=f'P{i}') for i in range(16)]
+    journal = [dict(tipo='Aplicacion historica', periodo='P1', aplicacion_id='A', importe_usd=100),
+               dict(tipo='Partida complementaria', importe_usd=-10)]
+    good = dict(name='BANK', allocated_usd=90, allocation_detail=json.dumps(journal))
+    other = dict(name='OTHER', allocated_usd=100, allocation_detail=json.dumps([dict(journal[0], periodo='OLD')]))
+    invalid = dict(name='INVALID', allocated_usd=20, allocation_detail='broken')
+    index = [frappe._dict(name=name) for name in ('BANK', 'OTHER', 'INVALID', 'HIDDEN')]
+    legacy = [good, invalid] if invalid_is_selected else [good]
+    claims = {('P1', 'Aplicacion historica', 'A'): [dict(source_rows='A')]}
+    with patch.object(frappe, 'has_permission', return_value=True), \
+            patch.object(cash, '_pages', return_value=index), \
+            patch.object(cash, 'records', return_value=[good, other, invalid]), \
+            patch.object(cash, 'load_period_deposits', return_value={'INVALID': invalid} if invalid_is_selected else {}) as lookup:
+        actual = cash.journal_evidence(periods, claims, include_company_difference=True)
+        expected = cash.journal_evidence(periods, claims, include_company_difference=True, deposits=legacy)
+        lookup.assert_called_once_with(periods, candidate_names=['HIDDEN', 'INVALID'])
+        assert actual == expected
+
+
+def test_bulk_cash_requires_permission_on_hidden_period_dependency():
+    periods = [dict(name=f'P{i}') for i in range(16)]
+    def all_names(doctype, **kwargs):
+        assert kwargs['fields'] == ['name']
+        if 'name' in kwargs['filters']:
+            assert kwargs['filters']['name'] == ['in', ['HIDDEN']]
+            assert ['name', 'in', ['HIDDEN']] in kwargs['or_filters']
+        return [frappe._dict(name='HIDDEN')]
+    with patch.object(frappe, 'has_permission', return_value=True), \
+            patch.object(frappe, 'get_all', side_effect=all_names), patch.object(frappe, 'get_list', return_value=[]), \
+            patch('credinomina_reconciliation.remittance_periods.deposit_names_for_periods', return_value=['HIDDEN']):
+        with pytest.raises(frappe.PermissionError) as error:
+            cash.journal_evidence(periods, {}, include_company_difference=True)
+    assert 'HIDDEN' not in str(error.value)

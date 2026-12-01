@@ -7,16 +7,27 @@ import frappe
 from credinomina_reconciliation.accounting_client_summary import entries, explicit_collection_cash
 from credinomina_reconciliation.company_conversion import KIND as COMPANY_DIFFERENCE
 from credinomina_reconciliation.reconciliation_deposit_detail import load_period_deposits
+from credinomina_reconciliation.report_records import _pages, records, PAGE_SIZE
 from credinomina_reconciliation.rounding import money, money_float, sum_money
 
 
-def journal_evidence(periods, claims, client_by_detail=None, *, include_company_difference=False, deposits=None):
-    """Read complete deposits once. Keep signed offsets with their actual recipients."""
-    offsets, paid, uncertain = defaultdict(list), defaultdict(lambda: defaultdict(lambda: money(0))), set()
-    names = {period['name'] for period in periods}
-    if not periods or not frappe.has_permission('CN Remittance Allocation', 'read'):
-        return offsets, paid, names
-    for deposit in (load_period_deposits(periods).values() if deposits is None else deposits):
+def _cash_ledgers(periods, deposits, *, bulk):
+    """Yield validated journals, or None when a selected deposit cannot prove its cash."""
+    if bulk:
+        # Reading each visible journal once avoids a text search per period.
+        # Hidden and invalid journals still need the original direct/legacy lookup:
+        # only a dependency of the selection may block it or mark its cash unknown.
+        filters = {'docstatus': 1, 'consolidated_deposit': ['is', 'not set']}
+        unchecked = {row.name for row in _pages(frappe.get_all, 'CN Remittance Allocation',
+            fields=['name'], filters=filters, order_by='name asc')}
+        deposits = records('CN Remittance Allocation', filters=filters,
+            fields=['name', 'cash_identity_status', 'allocated_usd', 'allocation_detail'])
+        selected = {period['name'] for period in periods}
+    elif deposits is None:
+        deposits = load_period_deposits(periods).values()
+    for deposit in deposits:
+        if bulk:
+            unchecked.discard(deposit['name'])
         if deposit.get('cash_identity_status') == 'Origen vinculado':
             continue
         try:
@@ -25,8 +36,32 @@ def journal_evidence(periods, claims, client_by_detail=None, *, include_company_
             if not all(amount.is_finite() for amount in amounts) or sum_money(amounts) != money(deposit['allocated_usd']):
                 raise ValueError()
         except (KeyError, ValueError, ArithmeticError, TypeError):
+            if bulk:
+                unchecked.add(deposit['name'])
+            else:
+                yield None
+            continue
+        if not bulk or any(isinstance(entry.get('periodo'), str) and entry['periodo'] in selected for entry in ledger):
+            yield ledger, amounts
+    if bulk and unchecked:
+        names = sorted(unchecked)
+        for start in range(0, len(names), PAGE_SIZE):
+            if load_period_deposits(periods, candidate_names=names[start:start + PAGE_SIZE]):
+                yield None
+
+
+def journal_evidence(periods, claims, client_by_detail=None, *, include_company_difference=False, deposits=None):
+    """Read complete deposits once. Keep signed offsets with their actual recipients."""
+    offsets, paid, uncertain = defaultdict(list), defaultdict(lambda: defaultdict(lambda: money(0))), set()
+    names = {period['name'] for period in periods}
+    if not periods or not frappe.has_permission('CN Remittance Allocation', 'read'):
+        return offsets, paid, names
+    bulk = include_company_difference and deposits is None and len(names) >= 16
+    for parsed in _cash_ledgers(periods, deposits, bulk=bulk):
+        if parsed is None:
             uncertain.update(names)
             continue
+        ledger, amounts = parsed
         allowed = {'Partida complementaria', COMPANY_DIFFERENCE} if include_company_difference else {'Partida complementaria'}
         offset = sum_money(amount for entry, amount in zip(ledger, amounts) if amount < 0 and entry.get('tipo') in allowed)
         loans = [(entry, amount) for entry, amount in zip(ledger, amounts)

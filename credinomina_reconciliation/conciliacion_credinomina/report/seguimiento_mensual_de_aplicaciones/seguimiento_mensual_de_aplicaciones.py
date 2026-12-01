@@ -175,7 +175,7 @@ def execute(filters=None):
     next_close = min(cutoff, _next_month(following) - timedelta(days=1))
     by_person = filters.get('view_mode') == PERSON_VIEW
     warnings, positions = set(), {}
-    for day, snapshot in application_checkpoints((close, next_close, cutoff)):
+    for day, snapshot in application_checkpoints((close, next_close, cutoff), application_month=first):
         positions[day] = _position(snapshot, first, following, filters.get('employer'), by_person, day == close)
         warnings.update(snapshot['warnings'])
 

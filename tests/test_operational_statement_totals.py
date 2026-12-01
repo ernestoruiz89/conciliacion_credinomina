@@ -35,7 +35,7 @@ def test_report_reads_confirmed_legacy_manual_cash_and_totals_only_the_remaining
     target = dict(name='T', parent='D', detail_row='R', historical_application='A', amount_usd=29.33, result='Aplicada')
     before = deepcopy((deposit, detail, target))
 
-    def children(doctype, parents, parenttype, parentfield, *, fields):
+    def children(doctype, parents, parenttype, parentfield, *, fields, parent_batch_size=None):
         assert parents == ['D'] and parenttype == 'CN Remittance Allocation'
         if doctype == 'CN Remittance Detail':
             assert parentfield == 'detail_rows' and 'linked_usd' in fields

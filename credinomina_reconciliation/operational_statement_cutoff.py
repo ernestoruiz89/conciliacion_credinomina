@@ -49,7 +49,7 @@ def pending_deposits(snapshot, filters=None):
             reserved[key][field] += money(credit.get('amount_usd'))
     details = []
     for row in child_records('CN Remittance Detail', [deposit['name'] for deposit in deposits],
-            'CN Remittance Allocation', 'detail_rows', fields=['name', 'parent', 'row_kind', 'employer', 'client',
+            'CN Remittance Allocation', 'detail_rows', parent_batch_size=16, fields=['name', 'parent', 'row_kind', 'employer', 'client',
                 'client_name', 'client_number', 'national_id', 'loan_number', 'amount_usd', 'linked_usd', 'matched_targets', 'difference_reason', 'difference_notes']):
         details.append(dict(row, **{field: money_float(reserved[row['name']][field])
             for field in ('client_credit_usd', 'company_credit_usd')}))

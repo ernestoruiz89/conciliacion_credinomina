@@ -58,7 +58,9 @@ def load_application_context(employer=None, *, include_applications=True, includ
         fields=['name', 'employer', 'status', 'historical_backfill', 'historical_period'])} if include_applications else {}
     # Older imported files may not identify the company on the parent. Their
     # rows/periods still do; do not lose them when drilling down from the total.
-    sources = list(child_records('CN Source Row', imports, 'CN Accounting Import', 'rows',
+    # One import can contain hundreds of rows. Small parent batches keep the
+    # database from repeatedly sorting thousands of rows to fetch each page.
+    sources = list(child_records('CN Source Row', imports, 'CN Accounting Import', 'rows', parent_batch_size=24,
         filters={'event_type': 'Aplicacion', 'effective': 1}, fields=[
             'name', 'parent', 'event_type', 'event_date', 'effective', 'match_status',
             'payment_due_date', 'payment_term_origin', 'client', 'client_name', 'client_number',

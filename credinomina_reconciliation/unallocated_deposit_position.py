@@ -249,7 +249,7 @@ def load(employer=None, *, separate_company_difference=False):
         'unclassified_usd', 'cash_identity_status', 'allocation_detail', 'difference_reason', 'difference_notes'], **scope))
     deposits = [d for d in deposits if remaining_cash(d) > 0 or (separate_company_difference and not remaining_cash(d))]
     details = child_records('CN Remittance Detail', [d['name'] for d in deposits], 'CN Remittance Allocation', 'detail_rows',
-        fields=['name', 'parent', 'row_kind', 'employer', 'client', 'client_name', 'client_number', 'national_id', 'loan_number',
+        parent_batch_size=16, fields=['name', 'parent', 'row_kind', 'employer', 'client', 'client_name', 'client_number', 'national_id', 'loan_number',
                 'amount_usd', 'linked_usd', 'client_credit_usd', 'company_credit_usd', 'matched_targets', 'difference_reason', 'difference_notes'])
     positions = build(deposits, details, load_manual_targets(deposits),
                       separate_company_difference=separate_company_difference)

@@ -119,9 +119,10 @@ def _pages(query, doctype, *, fields, filters=None, order_by="name asc", **kwarg
 
 
 def child_records(doctype, readable_parents, parenttype, parentfield, *, fields,
-                  filters=None, order_by="parent asc, idx asc"):
+                  filters=None, order_by="parent asc, idx asc", parent_batch_size=None):
     names = sorted(set(readable_parents))
-    for offset in range(0, len(names), PAGE_SIZE):
-        scope = {**(filters or {}), "parent": ["in", names[offset:offset + PAGE_SIZE]],
+    batch_size = parent_batch_size or PAGE_SIZE
+    for offset in range(0, len(names), batch_size):
+        scope = {**(filters or {}), "parent": ["in", names[offset:offset + batch_size]],
                  "parenttype": parenttype, "parentfield": parentfield}
         yield from _pages(frappe.get_all, doctype, fields=fields, filters=scope, order_by=order_by)

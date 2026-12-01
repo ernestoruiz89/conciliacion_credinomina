@@ -328,7 +328,7 @@ def test_deposit_scope_keeps_cross_company_beneficiaries_and_entire_deposit_proo
     snapshot = {'position_context': dict(deposits=deposits, credits_by_deposit={})}
     filters = dict(employer='E', from_month='2025-04-01')
     reads = []
-    def children(doctype, parents, parenttype, parentfield, *, fields, filters=None):
+    def children(doctype, parents, parenttype, parentfield, *, fields, filters=None, parent_batch_size=None):
         assert (doctype, parenttype, parentfield) == ('CN Remittance Detail', 'CN Remittance Allocation', 'detail_rows')
         if fields == ['parent']:
             assert set(parents) == {'PAYER', 'UNRELATED'} and filters == {'employer': 'E'}

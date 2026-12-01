@@ -1,7 +1,9 @@
+from contextlib import contextmanager
+from copy import deepcopy
 from datetime import date
 from unittest.mock import patch
 
-from credinomina_reconciliation.historical_cutoff import reconstruct
+from credinomina_reconciliation import historical_cutoff
 from credinomina_reconciliation.conciliacion_credinomina.report.seguimiento_mensual_de_aplicaciones import (
     seguimiento_mensual_de_aplicaciones as report,
 )
@@ -18,7 +20,7 @@ def deposit(name, when, source, amount):
         allocation_detail=[dict(tipo='Aplicacion historica', aplicacion_id=source, importe_usd=amount)])
 
 
-def checkpoints(dates, *, settle_other=False):
+def evidence(settle_other=False):
     companies = ('EMPRESA', 'OTRA')
     sources = [application('A', 100), application('B', 50, person='2'), application('C', 80, 'OTRA')]
     imports = {company: dict(name=company, employer=company) for company in companies}
@@ -35,14 +37,24 @@ def checkpoints(dates, *, settle_other=False):
         deposits.append(deposit('OTHER-PAID', '2026-09-15', 'C', 80))
     item = dict(name='ADJ', employer='EMPRESA', docstatus=1, category='Ajuste de aplicación',
         posting_date='2026-10-01', amount_usd=5, related_application='A', application_adjustment_usd=5)
-    for day in sorted(set(dates)):
-        yield day, reconstruct((sources, imports, periods, {}, {}), deposits, [item], [], day,
-            include_position=True, include_statement=False)
+    return (sources, imports, periods, {}, {}), deposits, [item], []
+
+
+@contextmanager
+def use_evidence(data):
+    with (
+        patch.object(historical_cutoff, '_load_evidence', return_value=data),
+        patch.object(historical_cutoff, '_check_read_permission'),
+        patch('credinomina_reconciliation.cutoff_evidence.require_cutoff_evidence'),
+        patch('frappe.utils.nowdate', return_value='2026-11-30'),
+        patch.object(report, 'nowdate', return_value='2026-11-30'),
+    ):
+        yield
 
 
 def test_company_summary_and_person_detail_follow_the_same_application_cohort():
     filters = dict(application_month='2026-08-15', cutoff_date='2026-10-31')
-    with patch.object(report, 'application_checkpoints', checkpoints), patch.object(report, 'nowdate', return_value='2026-11-30'):
+    with use_evidence(evidence()):
         columns, companies, _ = report.execute(filters)
         detail_columns, people, _ = report.execute(dict(filters, employer='EMPRESA', view_mode=report.PERSON_VIEW))
 
@@ -60,10 +72,7 @@ def test_company_summary_and_person_detail_follow_the_same_application_cohort():
 
 def test_only_pending_uses_cutoff_balance_in_both_views_and_totals():
     filters = dict(application_month='2026-08', cutoff_date='2026-10-31', only_pending='1')
-    with (
-        patch.object(report, 'application_checkpoints', lambda dates: checkpoints(dates, settle_other=True)),
-        patch.object(report, 'nowdate', return_value='2026-11-30'),
-    ):
+    with use_evidence(evidence(settle_other=True)):
         _, companies, _ = report.execute(filters)
         _, people, _ = report.execute(dict(filters, view_mode=report.PERSON_VIEW))
         _, settled, _ = report.execute(dict(filters, employer='OTRA'))
@@ -78,7 +87,7 @@ def test_only_pending_uses_cutoff_balance_in_both_views_and_totals():
 
 
 def test_cutoff_inside_the_selected_month_leaves_later_coverages_at_zero():
-    with patch.object(report, 'application_checkpoints', checkpoints), patch.object(report, 'nowdate', return_value='2026-11-30'):
+    with use_evidence(evidence()):
         _, rows, message = report.execute(dict(application_month='2026-08', cutoff_date='2026-08-15', employer='EMPRESA'))
     row = rows[0]
     assert row['linked_in_month_usd'] == 10
@@ -107,3 +116,31 @@ def test_opening_coverage_uses_only_the_fifo_slice_for_this_application():
         payment('2026-07-31', 10, 20), payment('2026-08-31', 15, 5)])}
     row = dict(collection_row_id='C', source_rows='A', paid_usd=25)
     assert report._linked_before(row, date(2026, 8, 1), {}, collection) == 10
+
+
+def test_monthly_replay_preserves_shared_claims_and_does_not_mutate_evidence():
+    first, following = date(2026, 8, 1), date(2026, 9, 1)
+    cutoff = date(2026, 8, 31)
+    august = dict(application('A', 50), historical_period='', collection_row_id='C')
+    july = dict(august, name='J', event_date='2026-07-15', collection_row_id='',
+                application_allocation_detail=[dict(collection_row_id='C', amount_usd=50)])
+    unrelated = dict(application('OLD', 80), event_date='2026-06-15')
+    claim = dict(name='C', parent='EMPRESA', row_key='key', applied_usd=100)
+    context = ([august, july, unrelated], {'EMPRESA': dict(employer='EMPRESA')},
+               {'EMPRESA': dict(name='EMPRESA', employer='EMPRESA', reconciliation_mode='Operativa')},
+               {'C': claim}, {})
+    payment = dict(tipo='Cobranza', periodo='EMPRESA', fila_id='key', importe_usd=50)
+    bank = dict(name='D', employer='PAGADORA', deposit_date=first, docstatus=1, amount_usd=50,
+                allocation_detail=[payment])
+    data = (context, [bank], [], [])
+    for fifo in ([], [dict(application_id='J', amount_usd=30), dict(application_id='A', amount_usd=20)]):
+        payment['aplicaciones_fifo'] = fifo
+        before = deepcopy(data)
+        with use_evidence(data):
+            _, snapshot = next(report.application_checkpoints([cutoff], application_month=first))
+        full = historical_cutoff.reconstruct(*data, cutoff, include_position=True, include_statement=False)
+        assert {row['name'] for row in snapshot['position_context']['sources']} == {'A', 'J'}
+        args = (first, following, None, True, True)
+        assert report._position(snapshot, *args) == report._position(full, *args)
+        assert snapshot['warnings'] == full['warnings']
+        assert data == before

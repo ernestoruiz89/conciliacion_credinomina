@@ -92,9 +92,14 @@ def build(periods, deposits, details, period_links):
     return output
 
 
-def load_period_deposits(periods):
+def load_period_deposits(periods, *, candidate_names=None):
     from credinomina_reconciliation.remittance_periods import deposit_names_for_periods
     deposits = {}
+    filters = {'docstatus': 1, 'consolidated_deposit': ['is', 'not set']}
+    if candidate_names is not None:
+        if not candidate_names:
+            return deposits
+        filters['name'] = ['in', sorted(candidate_names)]
     names = sorted(period['name'] for period in periods)
     for start in range(0, len(names), PAGE_SIZE):
         batch = names[start:start + PAGE_SIZE]
@@ -104,7 +109,6 @@ def load_period_deposits(periods):
         alternatives = [['allocation_detail', 'like', pattern] for pattern in sorted(set(patterns))]
         if direct:
             alternatives.append(['name', 'in', direct])
-        filters = {'docstatus': 1, 'consolidated_deposit': ['is', 'not set']}
         found = list(records('CN Remittance Allocation', filters=filters, or_filters=alternatives,
             fields=['name', 'docstatus', 'employer', 'amount_usd', 'allocated_usd', 'justified_surplus_usd',
                     'unclassified_usd', 'cash_identity_status', 'consolidated_deposit', 'allocation_detail']))

@@ -113,12 +113,19 @@ def _company_difference(deposit, journal, sources):
 
 
 def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *, include_bridge=False,
-                include_position=False, include_statement=True, _detail_cache=None):
+                include_position=False, include_statement=True, _detail_cache=None, _application_source_ids=None):
     """Pure projection. Inputs are copied, and no reconciliation/write is executed."""
     from credinomina_reconciliation.company_statement import build_detail, filter_detail, summarize
 
     cutoff = _day(cutoff_date)
-    sources, imports, periods, collections, employers = deepcopy(context)
+    if _application_source_ids is None:
+        sources, imports, periods, collections, employers = deepcopy(context)
+    else:
+        # Only these rows are written during replay. Their projected amounts
+        # and journals are replaced, never appended to the input journals.
+        sources, imports, periods, collections, employers = context
+        sources = [dict(row) for row in sources]
+        collections = {name: dict(row) for name, row in collections.items()}
     deposits, items = deepcopy(deposits), deepcopy(items)
     all_sources = {row['name']: row for row in sources}
     live_items = {row['name']: row for row in items if row.get('docstatus') != 2}
@@ -411,6 +418,15 @@ def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *,
             deposito_origen=entry['deposit'], operacion=entry['operation_id']))
         source['match_status'] = 'Conciliado'
 
+    balance_sources = eligible_sources.values()
+    if _application_source_ids is not None:
+        balance_sources = [row for row in balance_sources if row['name'] in _application_source_ids]
+    applications = application_balances(balance_sources, imports, periods, collections,
+        employers, cutoff, include_settled=True, statement_detail=include_position, applied_amounts=applied_by_source)
+    if _application_source_ids is not None:
+        return dict(applications=applications, warnings=sorted(set(warnings)),
+                    position_context=dict(sources=balance_sources, collections=collections))
+
     balances = {name: financial_balance(item, distributions[name]) for name, item in projected_items.items()}
     core = list(pending_reclassification_core)
     for name, item in projected_items.items():
@@ -420,8 +436,6 @@ def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *,
             item['_balance'] = balances[name]
             item['_signed_pending_usd'] = signed_pending(item, balances[name])
             core.append(item)
-    applications = application_balances(list(eligible_sources.values()), imports, periods, collections,
-        employers, cutoff, include_settled=True, statement_detail=include_position, applied_amounts=applied_by_source)
     receivables = build_receivables(list(projected_items.values()), balances,
         settlements=list(projected_items.values()), settlement_balances=balances, include_settled=include_position)
     detail = (build_detail(applications, core, [*projected_items.values(), *virtual_credits], projected_deposits,
@@ -495,7 +509,7 @@ def _load_evidence(*, include_bridge, include_position, include_deposit_details=
     return context, deposits, items, offsets
 
 
-def application_checkpoints(dates):
+def application_checkpoints(dates, *, application_month=None):
     """Replay several application cuts against a single read of current evidence."""
     from frappe.utils import getdate, nowdate
     from credinomina_reconciliation.cutoff_evidence import require_cutoff_evidence
@@ -507,9 +521,17 @@ def application_checkpoints(dates):
         context, deposits, items, offsets = _load_evidence(include_bridge=False, include_position=True)
         # Evidence relevant at any earlier boundary is covered by the latest check.
         require_cutoff_evidence(context, deposits, items, max(dates))
+        source_ids = None
+        if application_month is not None:
+            month = application_month.strftime('%Y-%m')
+            # An operative claim can span months. Keep every application with
+            # a possible share, including legacy single links and FIFO splits.
+            source_ids = {row['name'] for row in context[0]
+                          if str(row.get('event_date'))[:7] == month or row.get('collection_row_id')
+                          or row.get('application_allocation_detail') not in (None, '', '[]', [])}
         for cutoff in sorted(set(dates)):
             yield cutoff, reconstruct(context, deposits, items, offsets, cutoff,
-                                       include_position=True, include_statement=False)
+                                       include_position=True, include_statement=False, _application_source_ids=source_ids)
     except ValueError as error:
         frappe.throw(str(error))
 
