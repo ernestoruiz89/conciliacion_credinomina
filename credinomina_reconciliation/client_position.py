@@ -164,8 +164,12 @@ def build_position(collections, applications, items, balances, clients, filters,
     output.extend(unallocated_deposits)
     kinds = selected_position_types(filters.get('position_type'))
     return sorted([row for row in output if (kinds is None or row['position_type'] in kinds) and _matches(row, filters)],
-                  key=lambda row: (str(row.get('event_date') or ''), row['position_type'],
-                                   row.get('client_name') or '', row.get('source_document') or ''))
+                  key=position_sort_key)
+
+
+def position_sort_key(row):
+    return (str(row.get('event_date') or ''), row['position_type'],
+            row.get('client_name') or '', row.get('source_document') or '')
 
 
 @cached_balance_reads

@@ -77,6 +77,37 @@ def test_later_deposits_and_adjustments_reopen_application_then_settle_at_their_
     assert not execute_at(ctx, deposits, items, day='2025-05-15', filters={'only_open': 1})[1]
 
 
+def test_paying_company_scope_includes_beneficiary_details_without_repeating_shared_cash():
+    deposits = [deposit(ledger=[]), deposit('X', 25, ledger=[], employer='OTRA')]
+    details = [
+        dict(name='R1', parent='D', employer='E', client_name='Ana', amount_usd=40),
+        dict(name='R2', parent='D', employer='CBC', client_name='Bea', amount_usd=60),
+    ]
+    filters = dict(position_type='Depósito con saldo pendiente', employer='E')
+    _, single, *_ = execute_at(deposits=deposits, details=details, filters=filters)
+    assert [(row['employer'], row['deposit_pending_usd']) for row in single[:-1]] == [('E', 40)]
+    with patch('credinomina_reconciliation.paying_employers.load_payer_map',
+               return_value={'E': {'CBC'}, 'CBC': {'OTRA'}}):
+        _, combined, *_ = execute_at(deposits=deposits, details=details,
+            filters=dict(filters, include_paying_companies='1'))
+    assert [(row['employer'], row['deposit_pending_usd']) for row in combined[:-1]] == [('E', 40), ('CBC', 60)]
+    assert combined[-1]['deposit_pending_usd'] == 100
+
+
+def test_current_report_expands_only_the_company_filter_for_its_readers():
+    filters = dict(position_type='Cobranza', employer='E', client_number='7', include_paying_companies=1)
+    with patch('credinomina_reconciliation.paying_employers.load_payer_map',
+               return_value={'E': {'CBC'}, 'CBC': {'OTRA'}}), \
+            patch.object(report, '_collection_report', return_value=([], [])) as collections, \
+            patch.object(report, 'load_position', return_value=[]) as position:
+        selected, _, _, _ = report.load_report_rows(filters)
+    scopes = [dict(filters, employer=employer, include_paying_companies=0, detailed_columns=0)
+              for employer in ('CBC', 'E')]
+    assert selected.employer == 'E'
+    assert [call.args for call in collections.call_args_list] == [(scope, None) for scope in scopes]
+    assert [call.args for call in position.call_args_list] == [([], scope) for scope in scopes]
+
+
 def test_advance_cash_is_attributed_to_detail_until_application_exists_without_current_credit_cache():
     ctx = context([application(event_date='2025-05-15')])
     dep = deposit(ledger=[entry(fila_detalle='R')])

@@ -27,6 +27,10 @@ const pending = filters.find(field => field.fieldname === "only_open");
 assert.equal(pending.label, "Mostrar solo pendientes");
 assert.equal(pending.fieldtype, "Check");
 assert.equal(pending.default, 1);
+const paying = filters.find(field => field.fieldname === "include_paying_companies");
+assert.equal(paying.label, "Incluir empresas que paga");
+assert.equal(paying.fieldtype, "Check");
+assert.equal(paying.default, 0);
 const report = context.frappe.query_reports["Estado de Cuenta Operativo"];
 const shown = new Map(filters.map(field => [field.fieldname, true]));
 let toggle;
@@ -37,6 +41,7 @@ assert.equal(shown.get('reason_type'), true, 'Active classification filters rema
 assert.equal(shown.get('accounting_status'), false);
 assert.equal(shown.get('cutoff_date'), true, 'Historical cutoff is visible in the compact view');
 assert.equal(shown.get('only_open'), true, 'Pending-only checkbox must be visible without expanding advanced filters');
+assert.equal(shown.get('include_paying_companies'), true);
 toggle();
 assert.equal(shown.get('accounting_status'), true);
 toggle();

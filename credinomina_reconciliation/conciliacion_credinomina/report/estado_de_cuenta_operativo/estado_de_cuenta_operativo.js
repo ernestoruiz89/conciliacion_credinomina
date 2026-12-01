@@ -23,6 +23,8 @@ frappe.query_reports["Estado de Cuenta Operativo"] = {
         { fieldname: "national_id", label: __("Nro Cedula"), fieldtype: "Data" },
         { fieldname: "loan_number", label: __("Nro. Credito"), fieldtype: "Data" },
         { fieldname: "employer", label: __("Empresa"), fieldtype: "Link", options: "CN Employer" },
+        { fieldname: "include_paying_companies", label: __("Incluir empresas que paga"), fieldtype: "Check", default: 0,
+            description: __("Incluye la empresa seleccionada y las que figuran en Empresas por las que puede pagar.") },
         { fieldname: "cutoff_date", label: __("Fecha de corte histórico"), fieldtype: "Date",
             description: __("Reconstruye los saldos a esa fecha con los vínculos vigentes. Vacío muestra los saldos actuales. Desde y Hasta limitan las fechas de origen.") },
         { fieldname: "collection_cycle", label: __("Ciclo"), fieldtype: "Select", options: "\nMensual\nPrimera quincena\nSegunda quincena\nFecha exacta" },

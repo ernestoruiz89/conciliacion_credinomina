@@ -5,10 +5,11 @@ from frappe.utils import cint, getdate
 from credinomina_reconciliation.application_quality import collection_quality
 from credinomina_reconciliation.parsers import canonical_credit_number, canonical_identifier
 from credinomina_reconciliation.rounding import decimal_value, money, money_float
+from credinomina_reconciliation.report_employers import company_scopes
 from credinomina_reconciliation.report_records import records, child_records
 from credinomina_reconciliation.client_position import (
     FINANCIAL_VIEW, FINANCIAL_TYPES, load_position, normalize_position_type, selected_position_types,
-    summarize_selection, net_balance_summary, row_net_balance,
+    summarize_selection, net_balance_summary, row_net_balance, position_sort_key,
 )
 
 
@@ -17,14 +18,21 @@ def load_report_rows(filters=None):
     filters.position_type = normalize_position_type(filters.get('position_type', FINANCIAL_VIEW))
     filters.detailed_columns = cint(filters.get('detailed_columns'))
     snapshot = None
+    projected_collections = None
     if filters.get('cutoff_date'):
         from credinomina_reconciliation.operational_statement_cutoff import load_snapshot, build
         snapshot = load_snapshot(filters)
-        columns, collections = _collection_report(filters, snapshot['position_context']['collections'])
-        data = build(collections, snapshot, filters)
-    else:
-        columns, collections = _collection_report(filters)
-        data = load_position(collections, filters)
+        projected_collections = snapshot['position_context']['collections']
+    scopes = company_scopes(filters)
+    data = []
+    for scope in scopes:
+        columns, collections = _collection_report(scope, projected_collections)
+        if snapshot is not None:
+            data.extend(build(collections, snapshot, scope))
+        else:
+            data.extend(load_position(collections, scope))
+    if len(scopes) > 1:
+        data.sort(key=position_sort_key)
     # Frappe can also restrict a report row by a linked company, for example
     # on the beneficiary of a readable deposit. Total only rows it will show.
     if data and frappe.session.user and frappe.session.user != 'Administrator':
