@@ -63,7 +63,7 @@ def _historical_coverage(source, *, statement_detail):
 
 
 def application_balances(sources, imports, periods, collections, employers, as_of, *, include_settled=False,
-                         include_reviews=False, statement_detail=False, applied_amounts=None):
+                         include_reviews=False, statement_detail=False, applied_amounts=None, position_employers=()):
     """Build balances without modifying allocations or offsetting unrelated credits.
 
     Operative cash belongs to a collection claim, not to each application. Group
@@ -88,6 +88,8 @@ def application_balances(sources, imports, periods, collections, employers, as_o
         direct = (source.get('historical_period') or document.get('historical_period') or
                   document.get('historical_backfill') or source.get('processing_route') == 'Historica')
         if direct and (not statement_detail or source.get('match_status') != 'Conciliado'):
+            continue
+        if not source.get('collection_row_id') and source.get('application_allocation_detail') in (None, '', '[]', []):
             continue
         try:
             for link in collection_links(source, applied_amount(source)):
@@ -155,6 +157,11 @@ def application_balances(sources, imports, periods, collections, employers, as_o
         # A link to a period outside the caller's permissions must not become
         # an apparently unlinked, visible application.
         if historical and not period:
+            continue
+        # Direct applications always belong to their period. Their collection
+        # claims already contributed to the global capacity checks above.
+        # Operative applications can still belong to another company's claim.
+        if position_employers and period and period.get('employer') and period['employer'] not in position_employers:
             continue
         employer = (period or {}).get("employer") or document.get("employer") or source.get("portfolio_employer")
         item = base(source, period, employer, mode)

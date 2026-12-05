@@ -19,11 +19,12 @@ def load_report_rows(filters=None):
     filters.detailed_columns = cint(filters.get('detailed_columns'))
     snapshot = None
     projected_collections = None
+    scopes = company_scopes(filters)
     if filters.get('cutoff_date'):
         from credinomina_reconciliation.operational_statement_cutoff import load_snapshot, build
-        snapshot = load_snapshot(filters)
+        snapshot = load_snapshot(filters,
+            position_employers=[scope['employer'] for scope in scopes if scope.get('employer')])
         projected_collections = snapshot['position_context']['collections']
-    scopes = company_scopes(filters)
     data = []
     for scope in scopes:
         columns, collections = _collection_report(scope, projected_collections)

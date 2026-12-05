@@ -227,6 +227,19 @@ class CutoffReportReuseTests(unittest.TestCase):
         self.assertEqual(self.context_read.call_count, 2)
         self.assertIsNone(historical_cutoff._report_projections.get())
 
+    def test_operational_company_scopes_share_payer_evidence_but_cache_their_own_application_rows(self):
+        @historical_cutoff.reuse_cutoff_projection
+        def report():
+            for companies in [('A',), ('B',), ('A', 'B'), ('B', 'A')]:
+                result = historical_cutoff.load_cutoff(self.filters[0], include_position=True,
+                    include_statement=False, position_employers=companies)
+                self.assertEqual({row['employer']: row['paid_usd'] for row in result['applications']},
+                                 {name: {'A': 60, 'B': 20}[name] for name in companies})
+                self.assertEqual({source['name'] for source in result['position_context']['sources']}, {'A', 'B'})
+                self.assertEqual(result['warnings'], [])
+        report()
+        self.assertEqual(self.context_read.call_count, 3)
+
     def test_filters_and_validation_remain_effective_on_a_cached_cutoff(self):
         cases = [dict(self.filters[0], search='absent'), dict(self.filters[0], from_date='2026-04-01'),
                  dict(self.filters[0], component='deposit_pending_usd'), dict(self.filters[0], status='Absent')]

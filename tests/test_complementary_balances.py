@@ -52,7 +52,7 @@ class ComplementaryBalanceTests(unittest.TestCase):
                         _distribution_index({'A'})
                 self.assertIn('DEP-BAD', reject.call_args.args[0])
 
-    def test_large_selection_batches_scope_and_counts_shared_deposit_once(self):
+    def test_large_selection_reads_journals_once_and_counts_only_selected_items(self):
         wanted = {'COMP-' + str(i).zfill(4) for i in range(205)}
         deposit = frappe._dict(name='D', deposit_date='2025-05-01', allocation_detail='['
             '{"tipo":"Partida complementaria","partida":"COMP-0000","importe_usd":3},'
@@ -60,11 +60,38 @@ class ComplementaryBalanceTests(unittest.TestCase):
             '{"tipo":"Partida complementaria","partida":"OTHER","importe_usd":9}]')
         with patch('credinomina_reconciliation.report_records.records', return_value=[deposit]) as read:
             result = _distribution_index(wanted)
-        self.assertEqual(read.call_count, 3)
-        self.assertTrue(all(len(call.kwargs['or_filters']) <= 100 for call in read.call_args_list))
+        read.assert_called_once()
+        self.assertNotIn('or_filters', read.call_args.kwargs)
+        self.assertEqual(read.call_args.kwargs['filters']['docstatus'], 1)
         self.assertEqual(set(result), {'COMP-0000', 'COMP-0204'})
         self.assertEqual(len(result['COMP-0000']), 1)
         self.assertEqual(len(result['COMP-0204']), 1)
+
+    def test_large_selection_rejects_only_relevant_damaged_visible_journal(self):
+        wanted = {f'COMP-{i}' for i in range(20)}
+        deposit = frappe._dict(name='DEP-BAD', allocation_detail='broken "Partida complementaria"')
+        with patch('credinomina_reconciliation.report_records.records', return_value=[deposit]), \
+                patch.object(frappe, 'get_all', return_value=[]) as query:
+            self.assertEqual(_distribution_index(wanted), {})
+            scoped = query.call_args_list[0].kwargs
+            self.assertEqual(scoped['filters'], {'name': 'DEP-BAD'})
+            self.assertEqual(len(scoped['or_filters']), len(wanted))
+        with patch('credinomina_reconciliation.report_records.records', return_value=[deposit]), \
+                patch.object(frappe, 'get_all', return_value=[deposit]), \
+                patch.object(frappe, 'throw', side_effect=ValueError('evidence')):
+            with self.assertRaises(ValueError):
+                _distribution_index(wanted)
+
+    def test_large_selection_still_checks_hidden_journals_for_selected_items(self):
+        wanted = {f'COMP-{i}' for i in range(20)}
+        hidden = frappe._dict(name='HIDDEN', allocation_detail='['
+            '{"tipo":"Partida complementaria","partida":"OTHER","importe_usd":4}]')
+        with patch('credinomina_reconciliation.report_records.records', return_value=[]), \
+                patch.object(frappe, 'get_all', return_value=[hidden]), \
+                patch.object(frappe, 'throw', side_effect=frappe.PermissionError('evidence')):
+            self.assertEqual(_distribution_index(wanted), {})
+            with self.assertRaises(frappe.PermissionError):
+                _distribution_index(wanted | {'OTHER'})
 
     def test_cached_zero_is_complete_but_new_item_gets_its_own_full_read(self):
         a = dict(name='A', category='Otros ingresos', amount_usd=10, docstatus=1)

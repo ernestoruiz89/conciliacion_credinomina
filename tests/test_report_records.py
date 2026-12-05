@@ -50,6 +50,18 @@ class ReportRecordsTests(unittest.TestCase):
             self.assertEqual(len(list(paging.records('Parent', fields=['name']))), 500)
             self.assertEqual(query.call_count, 2)
 
+    def test_child_page_size_is_independent_of_parent_batch_size(self):
+        def query(doctype, *, filters, limit_start, limit_page_length, **kwargs):
+            parent, = filters['parent'][1]
+            self.assertEqual(limit_page_length, 2)
+            return [(parent, idx) for idx in range(3)][limit_start:limit_start + limit_page_length]
+
+        with patch.object(frappe, 'get_all', side_effect=query) as pages:
+            rows = list(paging.child_records('Child', ['B', 'A'], 'Parent', 'rows', fields=['name'],
+                                             parent_batch_size=1, page_size=2))
+        self.assertEqual(rows, [(parent, idx) for parent in ('A', 'B') for idx in range(3)])
+        self.assertEqual([call.kwargs['limit_start'] for call in pages.call_args_list], [0, 2, 0, 2])
+
     def test_scoped_journal_omits_other_deposits_and_checks_target_permissions(self):
         from credinomina_reconciliation.reclassification_distribution import COMPANY_CREDIT
         entries = [dict(operation_id=dep, kind=COMPANY_CREDIT, target='ROW', parent_document=dep,

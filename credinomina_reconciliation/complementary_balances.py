@@ -138,6 +138,12 @@ def reconciliation_state(balance):
     return "Parcial" if money(used) > 0 and money(pending) > 0 else "Pendiente"
 
 
+def _journal_item_filters(names):
+    tokens = {json.dumps(name, ensure_ascii=ascii_only) for name in names for ascii_only in (True, False)}
+    patterns = sorted(token.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') for token in tokens)
+    return [['allocation_detail', 'like', '%' + pattern + '%'] for pattern in patterns]
+
+
 def _distribution_index(wanted=None, *, authoritative=False):
     from credinomina_reconciliation.report_records import records, require_complete_evidence, _pages
     # Internal status maintenance reads complete journals. Ordinary financial
@@ -149,51 +155,49 @@ def _distribution_index(wanted=None, *, authoritative=False):
     names = sorted(wanted) if wanted is not None else []
     # Narrow individual/form reads without a company or date restriction:
     # shared deposits and later payments must still be included. Large report
-    # populations use one paged scan instead of hundreds of repeated LIKE scans.
-    batches = [None] if wanted is None or len(names) > 500 else [names[i:i + 100] for i in range(0, len(names), 100)]
-    visited = set()
-    for batch in batches:
-        kwargs = {}
-        if batch is not None:
-            tokens = {json.dumps(name, ensure_ascii=ascii_only) for name in batch for ascii_only in (True, False)}
-            patterns = sorted(token.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') for token in tokens)
-            kwargs['or_filters'] = [['allocation_detail', 'like', '%' + token + '%'] for token in patterns]
-        filters = {"docstatus": 1, "allocation_detail": ["like", '%"Partida complementaria"%']}
-        readable = set()
-        for deposit in read("CN Remittance Allocation", filters=filters,
-                fields=["name", "allocation_detail", "deposit_date"], **kwargs):
-            readable.add(deposit.name)
-            if deposit.name in visited:
-                continue
-            visited.add(deposit.name)
-            try:
-                entries = json.loads(deposit.allocation_detail or "[]")
-            except (ValueError, TypeError):
-                frappe.throw("La distribución del depósito {0} no es legible; revise su evidencia.".format(deposit.name))
+    # populations read matching journals once and select entries by item in memory.
+    kwargs = {'or_filters': _journal_item_filters(names)} if 0 < len(names) <= 4 else {}
+    filters = {"docstatus": 1, "allocation_detail": ["like", '%"Partida complementaria"%']}
+    readable = set()
+    for deposit in read("CN Remittance Allocation", filters=filters,
+            fields=["name", "allocation_detail", "deposit_date"], **kwargs):
+        readable.add(deposit.name)
+        try:
+            entries = json.loads(deposit.allocation_detail or "[]")
             if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-                frappe.throw("La distribución del depósito {0} no es legible; revise su evidencia.".format(deposit.name))
-            for entry in entries:
-                if (not entry.get('partida') or entry.get("tipo") != "Partida complementaria"
-                        or (wanted is not None and entry['partida'] not in wanted)):
-                    continue
-                distributions[entry["partida"]].append({"deposit": deposit.name, "date": str(deposit.deposit_date),
-                    "amount_usd": money_float(entry.get("importe_usd")), "period": entry.get("periodo") or "",
-                    "client": entry.get("cliente") or "", "employer": entry.get("empresa") or ""})
-        def relevant(deposit):
-            if wanted is None:
-                return True
-            try:
-                entries = json.loads(deposit.allocation_detail or "[]")
-                if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-                    raise ValueError("Invalid journal")
-                return any(entry.get("tipo") == "Partida complementaria" and entry.get("partida") in wanted
-                           for entry in entries)
-            except (ValueError, TypeError):
-                return any(json.dumps(name, ensure_ascii=ascii_only) in (deposit.allocation_detail or "")
-                           for name in wanted for ascii_only in (True, False))
-        if not authoritative:
-            require_complete_evidence("CN Remittance Allocation", readable, filters=filters,
-                                      fields=["allocation_detail"], relevant=relevant, **kwargs)
+                raise ValueError("Invalid journal")
+        except (ValueError, TypeError):
+            # For selections previously narrowed by SQL, an unrelated damaged
+            # journal must not prevent the report. Match it with the original
+            # SQL collation and escaped tokens only in this exceptional case.
+            if not kwargs and 0 < len(names) <= 500 and not frappe.get_all("CN Remittance Allocation",
+                    filters={"name": deposit.name}, or_filters=_journal_item_filters(names),
+                    fields=["name"], limit_page_length=1):
+                continue
+            frappe.throw("La distribución del depósito {0} no es legible; revise su evidencia.".format(deposit.name))
+        for entry in entries:
+            if (not entry.get('partida') or entry.get("tipo") != "Partida complementaria"
+                    or (wanted is not None and entry['partida'] not in wanted)):
+                continue
+            distributions[entry["partida"]].append({"deposit": deposit.name, "date": str(deposit.deposit_date),
+                "amount_usd": money_float(entry.get("importe_usd")), "period": entry.get("periodo") or "",
+                "client": entry.get("cliente") or "", "employer": entry.get("empresa") or ""})
+
+    def relevant(deposit):
+        if wanted is None:
+            return True
+        try:
+            entries = json.loads(deposit.allocation_detail or "[]")
+            if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+                raise ValueError("Invalid journal")
+            return any(entry.get("tipo") == "Partida complementaria" and entry.get("partida") in wanted
+                       for entry in entries)
+        except (ValueError, TypeError):
+            return any(json.dumps(name, ensure_ascii=ascii_only) in (deposit.allocation_detail or "")
+                       for name in wanted for ascii_only in (True, False))
+    if not authoritative:
+        require_complete_evidence("CN Remittance Allocation", readable, filters=filters,
+                                  fields=["allocation_detail"], relevant=relevant, **kwargs)
     return distributions
 
 

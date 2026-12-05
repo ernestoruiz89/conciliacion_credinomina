@@ -104,25 +104,26 @@ def _require_reclassification_targets(item):
             frappe.throw(frappe._(INCOMPLETE_EVIDENCE), frappe.PermissionError)
 
 
-def _pages(query, doctype, *, fields, filters=None, order_by="name asc", **kwargs):
+def _pages(query, doctype, *, fields, filters=None, order_by="name asc", page_size=None, **kwargs):
     # A unique tiebreaker is essential when many records share a date or company.
     if "name" not in order_by.lower().replace("`", "").split(",")[-1].split():
         order_by += ", name asc"
     offset = 0
+    page_size = page_size or PAGE_SIZE
     while True:
         batch = query(doctype, fields=fields, filters=filters or {}, order_by=order_by,
-                      limit_start=offset, limit_page_length=PAGE_SIZE, **kwargs)
+                      limit_start=offset, limit_page_length=page_size, **kwargs)
         yield from batch
-        if len(batch) < PAGE_SIZE:
+        if len(batch) < page_size:
             return
         offset += len(batch)
 
 
 def child_records(doctype, readable_parents, parenttype, parentfield, *, fields,
-                  filters=None, order_by="parent asc, idx asc", parent_batch_size=None):
+                  filters=None, order_by="parent asc, idx asc", parent_batch_size=None, page_size=None):
     names = sorted(set(readable_parents))
     batch_size = parent_batch_size or PAGE_SIZE
     for offset in range(0, len(names), batch_size):
         scope = {**(filters or {}), "parent": ["in", names[offset:offset + batch_size]],
                  "parenttype": parenttype, "parentfield": parentfield}
-        yield from _pages(frappe.get_all, doctype, fields=fields, filters=scope, order_by=order_by)
+        yield from _pages(frappe.get_all, doctype, fields=fields, filters=scope, order_by=order_by, page_size=page_size)

@@ -129,7 +129,7 @@ def test_current_report_loader_totals_and_excel_preserve_signed_company_line_wit
     source = frappe._dict(columns=report.get_columns(), result=rows)
     with patch.object(native, 'run', return_value=source), \
             patch.object(native, 'formatdate', side_effect=str), \
-            patch('frappe.utils.xlsxutils.get_excel_date_format', return_value=('DD/MM/YYYY', 'HH:MM:SS')):
+            patch('frappe.utils.xlsxutils.get_excel_date_format', create=True, return_value=('DD/MM/YYYY', 'HH:MM:SS')):
         _, content = export.build_export(frappe._dict(filters=dict(position_type=position.FINANCIAL_VIEW), ignore_visible_idx=True))
     book = load_workbook(BytesIO(content), data_only=True)
     sheet = book[export.REPORT]

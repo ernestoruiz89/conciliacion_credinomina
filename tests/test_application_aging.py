@@ -31,6 +31,16 @@ class ApplicationAgingTests(unittest.TestCase):
         self.assertIsNone(row['amount_usd'])
         self.assertIn('supera', row['distribution_issue'])
 
+    def test_company_scope_keeps_another_companys_share_of_an_operative_collection(self):
+        self.periods['H']['employer'] = 'OTRA'
+        self.collections['C'].update(applied_usd=100, remittance_detail=[dict(importe_usd=10)])
+        sources = [self.source(name='DIRECTA', amount=60, collection_row_id='C'), self.operative(amount=40)]
+        args = (sources, self.imports, self.periods, self.collections, self.employers, '2026-10-31')
+        all_rows = application_balances(*args, statement_detail=True, include_settled=True)
+        selected = application_balances(*args, statement_detail=True, include_settled=True, position_employers={'E'})
+        self.assertEqual(selected, [row for row in all_rows if row['employer'] == 'E'])
+        self.assertEqual([(row['paid_usd'], row['amount_usd']) for row in selected], [(10, 30)])
+
     def setUp(self):
         self.imports = {"I": {"name": "I", "employer": "E"}}
         self.periods = {

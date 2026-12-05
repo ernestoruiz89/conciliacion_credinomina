@@ -60,7 +60,7 @@ def load_application_context(employer=None, *, include_applications=True, includ
     # rows/periods still do; do not lose them when drilling down from the total.
     # One import can contain hundreds of rows. Small parent batches keep the
     # database from repeatedly sorting thousands of rows to fetch each page.
-    sources = list(child_records('CN Source Row', imports, 'CN Accounting Import', 'rows', parent_batch_size=24,
+    sources = list(child_records('CN Source Row', imports, 'CN Accounting Import', 'rows', parent_batch_size=24, page_size=2000,
         filters={'event_type': 'Aplicacion', 'effective': 1}, fields=[
             'name', 'parent', 'event_type', 'event_date', 'effective', 'match_status',
             'payment_due_date', 'payment_term_origin', 'client', 'client_name', 'client_number',

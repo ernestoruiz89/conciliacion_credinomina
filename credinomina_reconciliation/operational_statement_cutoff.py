@@ -15,10 +15,10 @@ from credinomina_reconciliation.unallocated_deposit_position import (
 )
 
 
-def load_snapshot(filters):
+def load_snapshot(filters, *, position_employers=()):
     return load_cutoff(dict(cutoff_date=filters['cutoff_date'],
         from_date=filters.get('from_month'), to_date=filters.get('to_month')),
-        include_position=True, include_statement=False)
+        include_position=True, include_statement=False, position_employers=position_employers)
 
 
 def _deposit_scope(deposits, filters):

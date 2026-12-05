@@ -113,12 +113,15 @@ def _company_difference(deposit, journal, sources):
 
 
 def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *, include_bridge=False,
-                include_position=False, include_statement=True, _detail_cache=None, _application_source_ids=None):
-    """Pure projection. Inputs are copied, and no reconciliation/write is executed."""
+                include_position=False, include_statement=True, _detail_cache=None, _application_source_ids=None,
+                _owns_evidence=False, position_employers=()):
+    """Read-only projection. Shared inputs are copied before applying the cutoff."""
     from credinomina_reconciliation.company_statement import build_detail, filter_detail, summarize
 
     cutoff = _day(cutoff_date)
-    if _application_source_ids is None:
+    if _owns_evidence:
+        sources, imports, periods, collections, employers = context
+    elif _application_source_ids is None:
         sources, imports, periods, collections, employers = deepcopy(context)
     else:
         # Only these rows are written during replay. Their projected amounts
@@ -126,7 +129,8 @@ def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *,
         sources, imports, periods, collections, employers = context
         sources = [dict(row) for row in sources]
         collections = {name: dict(row) for name, row in collections.items()}
-    deposits, items = deepcopy(deposits), deepcopy(items)
+    if not _owns_evidence:
+        deposits, items = deepcopy(deposits), deepcopy(items)
     all_sources = {row['name']: row for row in sources}
     live_items = {row['name']: row for row in items if row.get('docstatus') != 2}
     visible_deposits = {row['name']: row for row in deposits if row.get('docstatus') != 2}
@@ -422,7 +426,8 @@ def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *,
     if _application_source_ids is not None:
         balance_sources = [row for row in balance_sources if row['name'] in _application_source_ids]
     applications = application_balances(balance_sources, imports, periods, collections,
-        employers, cutoff, include_settled=True, statement_detail=include_position, applied_amounts=applied_by_source)
+        employers, cutoff, include_settled=True, statement_detail=include_position, applied_amounts=applied_by_source,
+        position_employers=position_employers)
     if _application_source_ids is not None:
         return dict(applications=applications, warnings=sorted(set(warnings)),
                     position_context=dict(sources=balance_sources, collections=collections))
@@ -536,7 +541,7 @@ def application_checkpoints(dates, *, application_month=None):
         frappe.throw(str(error))
 
 
-def load_cutoff(filters, *, include_bridge=False, include_position=False, include_statement=True):
+def load_cutoff(filters, *, include_bridge=False, include_position=False, include_statement=True, position_employers=()):
     """Permission-scoped, batched reads; cross-company payments are not date-scoped early."""
     from frappe.utils import getdate, nowdate
     _check_read_permission()
@@ -551,8 +556,9 @@ def load_cutoff(filters, *, include_bridge=False, include_position=False, includ
         if filters.get('from_date') and filters.get('to_date') and _day(filters['from_date']) > _day(filters['to_date']):
             raise ValueError('La fecha Desde no puede ser posterior a Hasta.')
         projections = _report_projections.get()
+        position_employers = frozenset(position_employers)
         key = (frappe.local.site, frappe.session.user, cutoff, include_bridge, include_position, include_statement,
-               bool(filters.get('_include_deposit_details')))
+               bool(filters.get('_include_deposit_details')), position_employers)
         if projections is not None and key in projections:
             return _select_projection(projections[key], filters)
         context, deposits, items, offsets = _load_evidence(include_bridge=include_bridge,
@@ -560,9 +566,12 @@ def load_cutoff(filters, *, include_bridge=False, include_position=False, includ
         from credinomina_reconciliation.cutoff_evidence import require_cutoff_evidence
         require_cutoff_evidence(context, deposits, items, cutoff)
         detail_cache = {} if projections is not None else None
+        # These permission-checked rows were just read for this projection.
+        # The dated replay can reuse them without copying the full history.
         snapshot = reconstruct(context, deposits, items, offsets, cutoff, filters,
             include_bridge=include_bridge, include_position=include_position,
-            include_statement=include_statement, _detail_cache=detail_cache)
+            include_statement=include_statement, _detail_cache=detail_cache, _owns_evidence=True,
+            position_employers=position_employers)
         if projections is not None:
             projections[key] = dict(snapshot, detail=detail_cache['detail'], warnings=list(snapshot['warnings']))
         return snapshot
