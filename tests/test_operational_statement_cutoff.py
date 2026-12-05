@@ -108,6 +108,28 @@ def test_current_report_expands_only_the_company_filter_for_its_readers():
     assert [call.args for call in position.call_args_list] == [([], scope) for scope in scopes]
 
 
+def test_draft_deposit_changes_only_company_cash_at_the_selected_cutoff():
+    deposits = [deposit('CONFIRMED', 30, [entry(amount=10)]),
+        deposit('DRAFT', 50, docstatus=0, accounting_source_key='draft-key'),
+        deposit('MANUAL', 60, docstatus=0),
+        deposit('LINKED', 50, docstatus=0, accounting_source_key='linked-key', cash_identity_status='Origen vinculado'),
+        deposit('REVIEW', 50, docstatus=0, accounting_source_key='review-key', cash_identity_status='Revisar identidad'),
+        deposit('FUTURE', 70, docstatus=0, accounting_source_key='future-key', deposit_date='2025-05-01')]
+    details = [dict(name='DETAIL', parent='DRAFT', employer='E', client_number='7', amount_usd=50)]
+    filters = dict(employer='E', only_open=1)
+    off = execute_at(deposits=deposits, details=details, filters=dict(filters, include_drafts='0'))[1]
+    on = execute_at(deposits=deposits, details=details, filters=dict(filters, include_drafts='1'))[1]
+    by_document = {row['source_document']: row for row in on[:-1]}
+    assert set(by_document) == {'I', 'CONFIRMED', 'DRAFT'}
+    assert by_document['I']['assigned_usd'] == 10
+    assert by_document['DRAFT']['operational_status'] == 'Importado del core; sin confirmar'
+    assert by_document['DRAFT']['deposit_pending_usd'] == 50 and not by_document['DRAFT'].get('client_number')
+    assert off[-1]['net_balance_usd'] == 70 and on[-1]['net_balance_usd'] == 20
+    customer = execute_at(deposits=deposits, details=details,
+        filters=dict(filters, include_drafts=1, client_number='7'))[1]
+    assert all(row.get('source_document') != 'DRAFT' for row in customer)
+
+
 def test_advance_cash_is_attributed_to_detail_until_application_exists_without_current_credit_cache():
     ctx = context([application(event_date='2025-05-15')])
     dep = deposit(ledger=[entry(fila_detalle='R')])

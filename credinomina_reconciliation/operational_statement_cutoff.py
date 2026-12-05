@@ -2,13 +2,17 @@
 from collections import defaultdict
 from copy import deepcopy
 
+from frappe.utils import cint
+
 from credinomina_reconciliation.client_position import build_position, selected_position_types, _within_dates
 from credinomina_reconciliation.historical_cutoff import load_cutoff
 from credinomina_reconciliation.operational_statement_cash import apply_cash_breakdown
 from credinomina_reconciliation.parsers import canonical_credit_number, canonical_identifier
 from credinomina_reconciliation.report_records import records, child_records
 from credinomina_reconciliation.rounding import money, money_float
-from credinomina_reconciliation.unallocated_deposit_position import build as build_deposits, load_manual_targets, remaining_cash
+from credinomina_reconciliation.unallocated_deposit_position import (
+    build as build_deposits, build_unconfirmed_core_deposits, load_manual_targets, remaining_cash,
+)
 
 
 def load_snapshot(filters):
@@ -31,13 +35,19 @@ def _deposit_scope(deposits, filters):
 
 
 def pending_deposits(snapshot, filters=None):
+    filters = filters or {}
     evidence = snapshot['position_context']
+    drafts = []
+    if cint(filters.get('include_drafts')):
+        employer = filters.get('employer')
+        drafts = build_unconfirmed_core_deposits(deposit for deposit in evidence['deposits']
+            if (not employer or deposit.get('employer') == employer) and _within_dates(deposit.get('deposit_date'), filters))
     deposits = [dict(deposit) for deposit in evidence['deposits'] if deposit.get('docstatus') == 1
         and deposit.get('cash_identity_status') not in {'Origen vinculado', 'Revisar identidad'}
         and not deposit.get('consolidated_deposit') and remaining_cash(deposit) >= 0]
-    deposits = _deposit_scope(deposits, filters or {})
+    deposits = _deposit_scope(deposits, filters)
     if not deposits:
-        return []
+        return drafts
     # A currently documented credit may not exist at the cutoff. Only dated
     # reservations reduce the detail; refunds do not release its original cash.
     reserved = defaultdict(lambda: defaultdict(lambda: money(0)))
@@ -53,7 +63,7 @@ def pending_deposits(snapshot, filters=None):
                 'client_name', 'client_number', 'national_id', 'loan_number', 'amount_usd', 'linked_usd', 'matched_targets', 'difference_reason', 'difference_notes']):
         details.append(dict(row, **{field: money_float(reserved[row['name']][field])
             for field in ('client_credit_usd', 'company_credit_usd')}))
-    return build_deposits(deposits, details, load_manual_targets(deposits), separate_company_difference=True)
+    return drafts + build_deposits(deposits, details, load_manual_targets(deposits), separate_company_difference=True)
 
 
 def _application_scope(applications, filters):

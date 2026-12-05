@@ -151,6 +151,26 @@ def _difference_documentation(deposit, detail=None):
     return result
 
 
+def build_unconfirmed_core_deposits(deposits):
+    """Show recorded cash on the payer until its distribution is confirmed."""
+    output = []
+    for deposit in deposits:
+        if (deposit.get('docstatus') != 0 or not deposit.get('accounting_source_key')
+                or deposit.get('consolidated_deposit')
+                or deposit.get('cash_identity_status') in {'Origen vinculado', 'Revisar identidad'}):
+            continue
+        amount = money(deposit.get('amount_usd'))
+        output.append(dict(position_type='Depósito con saldo pendiente', event_date=deposit.get('deposit_date'),
+            source_doctype='CN Remittance Allocation', source_document=deposit['name'], employer=deposit.get('employer'),
+            client_name='Sin cliente individual', operational_status='Importado del core; sin confirmar',
+            accounting_status='Importada del core', is_open=True, usd_currency='USD',
+            deposit_pending_usd=money_float(amount) if amount > 0 else None,
+            observation=('Depósito del core pendiente de confirmación y distribución.' if amount > 0
+                         else 'Importe del depósito sin determinar. Revise su conversión a US$ y el importe registrado.'),
+            **_difference_documentation(deposit)))
+    return output
+
+
 def build(deposits, details, targets=(), *, separate_company_difference=False):
     grouped = defaultdict(list)
     for row in details:
@@ -231,7 +251,7 @@ def load_manual_targets(deposits):
                 'amount_usd', 'result'])
 
 
-def load(employer=None, *, separate_company_difference=False):
+def load(employer=None, *, separate_company_difference=False, include_drafts=False):
     if not frappe.has_permission('CN Remittance Allocation', 'read'):
         return []
     scope = {}
@@ -244,13 +264,18 @@ def load(employer=None, *, separate_company_difference=False):
         scope['or_filters'] = [['employer', '=', employer]]
         if parents:
             scope['or_filters'].append(['name', 'in', parents])
-    deposits = list(records('CN Remittance Allocation', filters={'docstatus': 1, 'consolidated_deposit': ['is', 'not set']},
+    status_filter = ['in', [0, 1]] if include_drafts else 1
+    deposits = list(records('CN Remittance Allocation', filters={'docstatus': status_filter, 'consolidated_deposit': ['is', 'not set']},
         fields=['name', 'docstatus', 'employer', 'deposit_date', 'amount_usd', 'allocated_usd', 'justified_surplus_usd',
-        'unclassified_usd', 'cash_identity_status', 'allocation_detail', 'difference_reason', 'difference_notes'], **scope))
-    deposits = [d for d in deposits if remaining_cash(d) > 0 or (separate_company_difference and not remaining_cash(d))]
-    details = child_records('CN Remittance Detail', [d['name'] for d in deposits], 'CN Remittance Allocation', 'detail_rows',
+        'unclassified_usd', 'cash_identity_status', 'allocation_detail', 'difference_reason', 'difference_notes',
+        *(['accounting_source_key'] if include_drafts else [])], **scope))
+    confirmed = [d for d in deposits if d.get('docstatus') == 1 and
+                 (remaining_cash(d) > 0 or (separate_company_difference and not remaining_cash(d)))]
+    details = child_records('CN Remittance Detail', [d['name'] for d in confirmed], 'CN Remittance Allocation', 'detail_rows',
         parent_batch_size=16, fields=['name', 'parent', 'row_kind', 'employer', 'client', 'client_name', 'client_number', 'national_id', 'loan_number',
                 'amount_usd', 'linked_usd', 'client_credit_usd', 'company_credit_usd', 'matched_targets', 'difference_reason', 'difference_notes'])
-    positions = build(deposits, details, load_manual_targets(deposits),
+    positions = build(confirmed, details, load_manual_targets(confirmed),
                       separate_company_difference=separate_company_difference)
+    if include_drafts:
+        positions.extend(build_unconfirmed_core_deposits(deposits))
     return [row for row in positions if not employer or row['employer'] == employer]

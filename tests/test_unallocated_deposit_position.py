@@ -1,10 +1,30 @@
 import unittest
+from unittest.mock import patch
 
+from credinomina_reconciliation import unallocated_deposit_position as deposits
 from credinomina_reconciliation.unallocated_deposit_position import build
 from credinomina_reconciliation.client_position import build_position, summary
 
 
 class UnallocatedDepositTests(unittest.TestCase):
+    def test_current_drafts_use_the_recorded_amount_and_no_detail(self):
+        draft = dict(name='DRAFT', employer='E', docstatus=0, accounting_source_key='key', amount_usd=50,
+                     allocated_usd=15, justified_surplus_usd=5)
+        confirmed = dict(draft, name='CONFIRMED', docstatus=1, allocated_usd=0, justified_surplus_usd=0)
+        def records(_doctype, *, filters, **kwargs):
+            rows = [draft, confirmed, dict(draft, name='MANUAL', accounting_source_key=''),
+                    dict(draft, name='CONSOLIDATED', consolidated_deposit='CONFIRMED')]
+            return rows if filters['docstatus'] == ['in', [0, 1]] else [confirmed]
+        with patch.object(deposits.frappe, 'has_permission', return_value=True), \
+                patch.object(deposits, 'records', side_effect=records), \
+                patch.object(deposits, 'child_records', return_value=[]) as children, \
+                patch.object(deposits, 'load_manual_targets', return_value=[]):
+            off = deposits.load()
+            on = deposits.load(include_drafts=True)
+        assert [row['source_document'] for row in off] == ['CONFIRMED']
+        assert {row['source_document']: row['deposit_pending_usd'] for row in on} == {'CONFIRMED': 50, 'DRAFT': 50}
+        assert children.call_args.args[1] == ['CONFIRMED']
+
     def test_customer_and_company_portions_do_not_double_count_covered_or_documented_cash(self):
         deposit = dict(name='D', employer='E', deposit_date='2025-04-10', amount_usd=100,
                        allocated_usd=30, justified_surplus_usd=10, unclassified_usd=60,

@@ -68,6 +68,7 @@ def execute(filters=None):
         "La fila Depósito con saldo pendiente corresponde al remanente pendiente, incluso cuando el depósito ya tiene aplicaciones. "
         "Depósito con saldo pendiente muestra efectivo confirmado pendiente de distribuir, separado de saldos a favor ya documentados; "
         "muestra los pendientes por cliente cuando sus asignaciones están comprobadas. "
+        "Incluir borradores suma los depósitos importados del core que aún están sin confirmar como saldos pendientes de la empresa. "
         "Si el total del detalle supera el efectivo pendiente, la línea Diferencia de empresa muestra el descuadre negativo en la misma columna. "
         "Clientes más diferencia de empresa suman el efectivo pendiente del depósito; al filtrar un cliente, la diferencia de empresa no se le descuenta. "
         "No se compensa automáticamente con aplicaciones. "

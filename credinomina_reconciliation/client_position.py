@@ -199,7 +199,8 @@ def load_position(collections, filters):
                        for name, p in periods.items()},
         adjustment_receivables=load_receivables(employer=filters.get('employer'), include_settled=not cint(filters.get('only_open')))
                               if kinds is None or 'CxC por ajuste' in kinds else [],
-        unallocated_deposits=load_unallocated_deposits(employer=filters.get('employer'), separate_company_difference=True)
+        unallocated_deposits=load_unallocated_deposits(employer=filters.get('employer'), separate_company_difference=True,
+            include_drafts=bool(cint(filters.get('include_drafts'))))
             if kinds is None or 'Depósito con saldo pendiente' in kinds else [])
 
 
