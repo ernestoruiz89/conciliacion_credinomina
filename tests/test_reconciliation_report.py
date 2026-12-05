@@ -198,6 +198,24 @@ class ReconciliationReportTests(unittest.TestCase):
             with self.assertRaises(frappe.PermissionError):
                 load_direct_applications(['P'])
 
+    def test_summary_uses_the_same_cash_claims_with_or_without_display_labels(self):
+        periods = [period(applied_usd=20)]
+        collections = [collection(expected_usd=10, applied_usd=10, remitted_usd=0, row_key='R',
+                                  comments='Nota de cobranza')]
+        apps = [dict(application('A', amount=10, difference_reason='Revisar',
+                                 historical_detail='[{"importe_usd":4.125},{"importe_usd":2.125,"saldo_a_favor":"X"}]',
+                                 historical_remitted_usd=6.26), client='2', client_name='Ana')]
+        full_claims, summary_claims = {}, {}
+        totals, details = build_views(periods, collections, apps, cash_claims=full_claims)
+        compact, _ = build_views(periods, collections, apps, cash_claims=summary_claims, detail_labels=False)
+        self.assertEqual(compact, totals)
+        self.assertEqual(set(summary_claims), set(full_claims))
+        for key in summary_claims:
+            self.assertEqual({field: summary_claims[key][field] for field in AMOUNTS},
+                             {field: full_claims[key][field] for field in AMOUNTS})
+        self.assertEqual([row['client_name'] for row in details], ['Ana', 'Roger'])
+        self.assertEqual((totals[0]['deposit_usd'], totals[0]['credit_used_usd']), (4.13, 2.13))
+
     def test_both_column_sets_show_two_comparisons_and_detail_identifiers(self):
         required = {'name', 'employer', 'collection_usd', 'application_usd', 'deposit_usd',
                     'collection_difference_usd', 'deposit_difference_usd', 'open_usd'}

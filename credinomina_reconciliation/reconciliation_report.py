@@ -9,7 +9,7 @@ from frappe.utils import get_last_day, getdate
 from credinomina_reconciliation.accounting_client_summary import entries
 from credinomina_reconciliation.application_quality import collection_quality
 from credinomina_reconciliation.credit_lookup import get_credit_rows
-from credinomina_reconciliation.parsers import canonical_credit_number, canonical_identifier, credit_number_pattern
+from credinomina_reconciliation.parsers import canonical_credit_number, canonical_identifier
 from credinomina_reconciliation.parsers import COLLECTION_COMMENT_FIELDS, collection_comment
 from credinomina_reconciliation.reconciliation import converted_amount
 from credinomina_reconciliation.report_records import records, child_records, require_complete_evidence, PAGE_SIZE
@@ -19,6 +19,8 @@ from credinomina_reconciliation.rounding import money, money_float, sum_money
 AMOUNTS = ('collection_usd', 'application_usd', 'deposit_usd', 'credit_used_usd',
            'cash_adjustment_usd', 'conversion_usd', 'open_usd', 'detail_received_usd', 'detail_unassigned_usd')
 COMMENTS = (*COLLECTION_COMMENT_FIELDS, 'first_exception_comment', 'deposit_difference_notes')
+_NUMERIC_CREDIT = re.compile(r'^([0-9]+)(-[0-9]+)?$')
+ZERO = money(0)
 
 
 def _portfolio_rows(cut, loans):
@@ -30,15 +32,13 @@ def _portfolio_rows(cut, loans):
     if len(numeric) < PAGE_SIZE:
         return get_credit_rows('CN Credit Portfolio Row', filters=filters,
                                fields=fields, loan_field='credit_number', loans=keys)
-    # A huge SQL regexp is evaluated for every credit in the cut. Use bounded
-    # reads and a key index instead. Still check the original anchored pattern:
-    # normalization alone would also accept formats the SQL lookup rejects.
-    patterns = {key: re.compile(credit_number_pattern([key])) for key in numeric}
+    # Check the stored text before normalizing: the anchored ledger lookup
+    # rejects surrounding spaces and quotes. One pattern covers every cycle.
     result = []
-    for credit in child_records('CN Credit Portfolio Row', [cut], 'CN Credit Portfolio Snapshot', 'rows', fields=fields):
-        raw = str(credit.get('credit_number') or '')
-        pattern = patterns.get(canonical_credit_number(raw))
-        if pattern and pattern.search(raw):
+    for credit in child_records('CN Credit Portfolio Row', [cut], 'CN Credit Portfolio Snapshot', 'rows',
+                                fields=fields, page_size=2000):
+        match = _NUMERIC_CREDIT.match(str(credit.get('credit_number') or ''))
+        if match and (match[1].lstrip('0') or '0') + (match[2] or '-1') in numeric:
             result.append(credit)
     # Keep database collation/case rules for any alphanumeric credit numbers.
     if keys - numeric:
@@ -62,9 +62,9 @@ def add_portfolio_status(periods, details):
         'status': ['in', ['Importado', 'Importado con alertas']],
         'report_date': ['<=', max(months.values())],
     }, fields=['name', 'report_date'], order_by='report_date desc, name desc'))
-    by_period = {name: next((cut['name'] for cut in cuts
-                            if getdate(cut['report_date']) <= month), None)
-                 for name, month in months.items()}
+    dated_cuts = [(getdate(cut['report_date']), cut['name']) for cut in cuts]
+    by_month = {month: next((cut for day, cut in dated_cuts if day <= month), None) for month in set(months.values())}
+    by_period = {name: by_month[month] for name, month in months.items()}
     loans_by_cut = defaultdict(set)
     for row in details:
         if by_period[row['name']] and not row.get('_company_conversion') and not row.get('_detail_unavailable'):
@@ -98,13 +98,13 @@ def load_direct_applications(period_names):
     for offset in range(0, len(names), PAGE_SIZE):
         scope = {'historical_period': ['in', names[offset:offset + PAGE_SIZE]],
                  'event_type': 'Aplicacion', 'effective': 1, 'match_status': 'Conciliado'}
-        parents = {row.parent for row in records_for_dependencies(scope)}
+        parents = sorted({row.parent for row in records_for_dependencies(scope)})
         for start in range(0, len(parents), PAGE_SIZE):
-            filters = {'name': ['in', sorted(parents)[start:start + PAGE_SIZE]], 'docstatus': ['!=', 2]}
+            filters = {'name': ['in', parents[start:start + PAGE_SIZE]], 'docstatus': ['!=', 2]}
             readable = list(records('CN Accounting Import', filters=filters, fields=['name']))
             require_complete_evidence('CN Accounting Import', [row.name for row in readable], filters=filters)
             result.extend(child_records('CN Source Row', [row.name for row in readable],
-                'CN Accounting Import', 'rows', filters=scope, fields=[
+                'CN Accounting Import', 'rows', filters=scope, parent_batch_size=24, page_size=2000, fields=[
                     'name', 'parent', 'event_type', 'historical_period', 'client', 'client_number', 'client_name',
                     'national_id', 'loan_number', 'currency', 'amount', 'equivalent_currency',
                     'equivalent_amount', 'manual_fx_rate', 'fx_basis', 'application_adjustment_usd',
@@ -127,14 +127,17 @@ def _add(row, field, value):
         row[field] = None
     elif value:
         # Accumulators already contain cents. Zero adds no financial information.
-        row[field] = money(row[field]) + money(value)
+        row[field] += money(value)
 
 
 def _collection_projections(applications):
     amounts, uncertain_periods = defaultdict(lambda: money(0)), set()
     for source in applications:
         try:
-            links = entries(source.get('application_allocation_detail'))
+            detail = source.get('application_allocation_detail')
+            if not source.get('collection_row_id') and detail in (None, '', '[]', []):
+                continue
+            links = entries(detail)
             if not links and not source.get('collection_row_id'):
                 continue
             net = converted_amount(source, 'USD')
@@ -152,18 +155,29 @@ def _collection_projections(applications):
     return amounts, uncertain_periods
 
 
-def _cash(row, details, applied, adjustment, expected_cash=None):
+def _cash(row, details, applied, expected_cash, *, collection_adjustment=None):
     try:
-        all_entries = entries(details)
-        if any(not Decimal(str(entry.get('importe_usd', 0))).is_finite() or
-               not Decimal(str(entry.get('diferencia_usd', 0))).is_finite() for entry in all_entries):
-            raise ValueError('Importe inválido en el detalle de distribución')
-        cash_entries = [entry for entry in all_entries
-                        if entry.get('destino') != 'Partida complementaria'
-                        and not entry.get('aplicacion_directa')]
-        credit = sum_money(entry.get('importe_usd') for entry in cash_entries if entry.get('saldo_a_favor'))
-        cash = sum_money(entry.get('importe_usd') for entry in cash_entries if not entry.get('saldo_a_favor'))
-        if expected_cash is not None and sum_money(e.get('importe_usd') for e in all_entries) != money(expected_cash):
+        cash = credit = total = ZERO
+        adjustment = money(collection_adjustment) if collection_adjustment is not None else ZERO
+        for entry in entries(details):
+            amount = Decimal(str(entry.get('importe_usd', 0)))
+            difference = Decimal(str(entry.get('diferencia_usd', 0)))
+            if not amount.is_finite() or not difference.is_finite():
+                raise ValueError('Importe inválido en el detalle de distribución')
+            amount = money(amount)
+            total += amount
+            direct = entry.get('aplicacion_directa')
+            if difference:
+                if collection_adjustment is None:
+                    adjustment += money(difference)
+                elif direct:
+                    adjustment -= money(difference)
+            if not direct and entry.get('destino') != 'Partida complementaria':
+                if entry.get('saldo_a_favor'):
+                    credit += amount
+                else:
+                    cash += amount
+        if expected_cash is not None and total != money(expected_cash):
             raise ValueError('Cobertura sin detalle verificable')
         if applied is None or cash < 0 or credit < 0:
             raise ValueError('Importes no determinables')
@@ -180,7 +194,8 @@ def _cash(row, details, applied, adjustment, expected_cash=None):
 
 def _finish(row):
     for field in AMOUNTS:
-        row[field] = None if row[field] is None else money_float(row[field])
+        if row[field] is not None:
+            row[field] = float(row[field])  # _add already rounded each contribution to cents.
     row['collection_difference_usd'] = (None if row['collection_usd'] is None or row['application_usd'] is None
         else money_float(money(row['collection_usd']) - money(row['application_usd'])))
     row['deposit_difference_usd'] = (None if row['application_usd'] is None or row['deposit_usd'] is None
@@ -203,8 +218,9 @@ def _finish(row):
     return row
 
 
-def build_views(periods, collections, applications, deposit_details=(), *, cash_claims=None, source_rows=None):
-    """Collection projections of direct applications must be removed exactly once."""
+def build_views(periods, collections, applications, deposit_details=(), *, cash_claims=None, source_rows=None,
+                detail_labels=True):
+    """Remove direct projections once; keep per-loan cash claims even for the unlabeled summary."""
     period_map = {row['name']: row for row in periods}
     direct, uncertain_projections = _collection_projections(applications)
     groups = {}
@@ -228,9 +244,10 @@ def build_views(periods, collections, applications, deposit_details=(), *, cash_
                 client_name=source.get('client_name') or 'Sin identificar', loan_number=loan,
                 loan_number_display=str(source.get('loan_number') or ''),
                 usd_currency='USD', _no_collection=no_collection, _has_collection=False, _notes=set(),
-                _difference_reasons=set(),
-                _comments={field: [] for field in COMMENTS},
-                **{field: money(0) for field in AMOUNTS})
+                **dict.fromkeys(AMOUNTS, ZERO))
+            if detail_labels:
+                groups[key]['_difference_reasons'] = set()
+                groups[key]['_comments'] = {field: [] for field in COMMENTS}
             if no_collection:
                 groups[key]['collection_usd'] = None
         if individual and source_rows is not None:
@@ -245,11 +262,12 @@ def build_views(periods, collections, applications, deposit_details=(), *, cash_
             key = (source['parent'], 'Cobranza', source['row_key'])
             cash_claims[key] = row if cash_claims.get(key, row) is row else None
         row['_has_collection'] = True
-        for field in COMMENTS:
-            comment = (collection_comment(source.get(field)) if field in COLLECTION_COMMENT_FIELDS
-                       else str(source.get(field) or '').strip())
-            if comment and comment not in row['_comments'][field]:
-                row['_comments'][field].append(comment)
+        if detail_labels:
+            for field in COMMENTS:
+                comment = (collection_comment(source.get(field)) if field in COLLECTION_COMMENT_FIELDS
+                           else str(source.get(field) or '').strip())
+                if comment and comment not in row['_comments'][field]:
+                    row['_comments'][field].append(comment)
         _add(row, 'collection_usd', collection_quality(source)['quality_expected_usd'])
         applied = money(source.get('applied_usd')) - direct[source.get('name')]
         if source['parent'] in uncertain_projections:
@@ -259,14 +277,8 @@ def build_views(periods, collections, applications, deposit_details=(), *, cash_
             row['_notes'].add('Vínculos directos mayores que la aplicación de cobranza; revise la conciliación.')
             applied = None
         _add(row, 'application_usd', applied)
-        try:
-            journal = entries(source.get('remittance_detail'))
-            projected = sum_money(entry.get('diferencia_usd') for entry in journal
-                                  if entry.get('aplicacion_directa'))
-            _cash(row, journal, applied,
-                  money(source.get('rounding_adjustment_usd')) - projected, source.get('remitted_usd'))
-        except (ArithmeticError, ValueError, TypeError):
-            _cash(row, 'invalid', applied, 0)
+        _cash(row, source.get('remittance_detail'), applied, source.get('remitted_usd'),
+              collection_adjustment=source.get('rounding_adjustment_usd') or 0)
 
     for source in applications:
         if source.get('historical_period') not in period_map:
@@ -274,18 +286,13 @@ def build_views(periods, collections, applications, deposit_details=(), *, cash_
         row = group(source['historical_period'], source, individual=True)
         if cash_claims is not None and source.get('name'):
             cash_claims[source['historical_period'], 'Aplicacion historica', source['name']] = row
-        if source.get('difference_reason'):
+        if detail_labels and source.get('difference_reason'):
             row['_difference_reasons'].add(source['difference_reason'])
         applied = converted_amount(source, 'USD')
         _add(row, 'application_usd', applied)
         if applied is None:
             row['_notes'].add('Falta conversión de la aplicación a US$.')
-        try:
-            journal = entries(source.get('historical_detail'))
-            adjustment = sum_money(entry.get('diferencia_usd') for entry in journal)
-            _cash(row, journal, applied, adjustment, source.get('historical_remitted_usd'))
-        except (ArithmeticError, ValueError, TypeError):
-            _cash(row, 'invalid', applied, 0)
+        _cash(row, source.get('historical_detail'), applied, source.get('historical_remitted_usd'))
 
     from credinomina_reconciliation.company_conversion import from_rows
     conversions, participants, invalid_periods = {}, defaultdict(set), set()
@@ -323,7 +330,8 @@ def build_views(periods, collections, applications, deposit_details=(), *, cash_
         row['collection_usd'] = None
         _add(row, 'deposit_usd', proof['amount_usd'])
         _add(row, 'conversion_usd', -money(proof['amount_usd']))
-        row['_difference_reasons'].add(proof.get('difference_reason') or 'Diferencia Inmaterial')
+        if detail_labels:
+            row['_difference_reasons'].add(proof.get('difference_reason') or 'Diferencia Inmaterial')
         row['_notes'].add('Diferencia documentada de la empresa en ' + proof['deposit'] + '; pendiente de respaldo del core. No se distribuye entre clientes.')
 
     for evidence in deposit_details:
@@ -331,15 +339,16 @@ def build_views(periods, collections, applications, deposit_details=(), *, cash_
             continue
         row = group(evidence['period'], evidence['source'])
         source = evidence['source']
-        for field in COLLECTION_COMMENT_FIELDS:
-            comment = collection_comment(source.get(field))
-            if comment and comment not in row['_comments'][field]:
-                row['_comments'][field].append(comment)
-        note = collection_comment(source.get('difference_notes'))
-        if note and note not in row['_comments']['deposit_difference_notes']:
-            row['_comments']['deposit_difference_notes'].append(note)
-        if source.get('difference_reason'):
-            row['_difference_reasons'].add(source['difference_reason'])
+        if detail_labels:
+            for field in COLLECTION_COMMENT_FIELDS:
+                comment = collection_comment(source.get(field))
+                if comment and comment not in row['_comments'][field]:
+                    row['_comments'][field].append(comment)
+            note = collection_comment(source.get('difference_notes'))
+            if note and note not in row['_comments']['deposit_difference_notes']:
+                row['_comments']['deposit_difference_notes'].append(note)
+            if source.get('difference_reason'):
+                row['_difference_reasons'].add(source['difference_reason'])
         if evidence.get('unavailable'):
             row['_detail_unavailable'] = True
         _add(row, 'detail_received_usd', evidence['detail_received_usd'])
@@ -350,15 +359,16 @@ def build_views(periods, collections, applications, deposit_details=(), *, cash_
     details = [_finish(row) for row in groups.values()]
     by_period = defaultdict(list)
     for row in details:
-        row['difference_reason'] = ' · '.join(sorted(row.pop('_difference_reasons')))
-        row.update({field: '\n'.join(comments) for field, comments in row.pop('_comments').items()})
+        if detail_labels:
+            row['difference_reason'] = ' · '.join(sorted(row.pop('_difference_reasons')))
+            row.update({field: '\n'.join(comments) for field, comments in row.pop('_comments').items()})
         by_period[row['name']].append(row)
     summary = []
     for period in periods:
         children = by_period[period['name']]
         no_collection = bool(period.get('no_collection') or period.get('reconciliation_mode') == 'Historica')
         row = dict(period, _no_collection=no_collection, _has_collection=any(c['_has_collection'] for c in children), _notes=set(),
-                   **{field: money(0) for field in AMOUNTS})
+                   **dict.fromkeys(AMOUNTS, ZERO))
         if no_collection:
             row['collection_usd'] = None
         for child in children:
@@ -382,8 +392,9 @@ def build_views(periods, collections, applications, deposit_details=(), *, cash_
         if any(child['cash_control'] == 'Con excedente' for child in children) and row['cash_control'] == 'Cubierta':
             row['cash_control'] = 'Con excedente'
         summary.append(row)
-    order = {row['name']: i for i, row in enumerate(periods)}
-    details.sort(key=lambda row: (order[row['name']], row['client_name'].casefold(), str(row['client_number']), row['loan_number']))
+    if detail_labels:
+        order = {row['name']: i for i, row in enumerate(periods)}
+        details.sort(key=lambda row: (order[row['name']], row['client_name'].casefold(), str(row['client_number']), row['loan_number']))
     for row in [*details, *summary]:
         row.pop('_notes')
         row.pop('_no_collection')

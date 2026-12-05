@@ -46,9 +46,9 @@ class ReconciliationReportPerformanceTests(unittest.TestCase):
 
     def test_bulk_status_reads_all_pages_preserves_ambiguity_and_refreshes(self):
         period = dict(name='P', employer='E', payroll_month='2026-05-01', reconciliation_mode='Historica')
-        details = [dict(name='P', employer='E', loan_number=f'{i}-1') for i in range(1, 506)]
+        details = [dict(name='P', employer='E', loan_number=f'{i}-1') for i in range(1, 2006)]
         credits = [frappe._dict(credit_number=f'{i:06}-1', credit_status='Activo', employer='E')
-                   for i in range(1, 505)]
+                   for i in range(1, 2005)]
         credits[2].employer = 'OTHER'
         credits[3].credit_status = ''
         credits.append(frappe._dict(credit_number='000002', credit_status='Cancelado', employer='OTHER'))

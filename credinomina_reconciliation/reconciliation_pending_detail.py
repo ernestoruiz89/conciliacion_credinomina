@@ -14,6 +14,14 @@ from credinomina_reconciliation.rounding import money, money_float
 from credinomina_reconciliation.unallocated_deposit_position import build as deposit_positions, load_manual_targets, remaining_cash
 
 
+PERIOD_FILTERS = ('period', 'status', 'reconciliation_mode', 'collection_cycle', 'historical_scope')
+
+
+def _within_month_range(month, filters):
+    return ((not filters.get('from_month') or month >= str(filters['from_month'])[:7])
+            and (not filters.get('to_month') or month <= str(filters['to_month'])[:7]))
+
+
 def _period_context(source, links, selected, company_months, filters):
     employer = source.get('employer')
     if links:
@@ -21,23 +29,17 @@ def _period_context(source, links, selected, company_months, filters):
         if matches:
             # Several linked periods do not prove which one owns a remainder.
             return matches[0] if len(links) == 1 else {}
-        if any(filters.get(field) for field in ('period', 'status', 'reconciliation_mode', 'collection_cycle',
-                                                'historical_scope', 'from_month', 'to_month')):
+        if any(filters.get(field) for field in (*PERIOD_FILTERS, 'from_month', 'to_month')):
             return None
         return {}
     when = source.get('event_date')
     if not when:
         return None
     month = getdate(when).strftime('%Y-%m')
-    if any(filters.get(field) for field in ('period', 'status', 'reconciliation_mode', 'collection_cycle', 'historical_scope')):
+    if any(filters.get(field) for field in PERIOD_FILTERS):
         if (employer, month) not in company_months:
             return None
-    for field, lower in (('from_month', True), ('to_month', False)):
-        if filters.get(field):
-            edge = str(filters[field])[:7]
-            if (lower and month < edge) or (not lower and month > edge):
-                return None
-    return {}
+    return {} if _within_month_range(month, filters) else None
 
 
 def _has_pending_receipt(deposit):
@@ -77,24 +79,20 @@ def _line(source, context, amount, *, complementary=False, note='', comments='')
     return row
 
 
-def build(periods, deposits, details, period_links, items, balances, filters, *, companies=None, targets=()):
-    output, links = [], defaultdict(set)
-    selected = {p['name']: p for p in periods}
-    company_months = {(p['employer'], str(p['payroll_month'])[:7]) for p in periods}
-    if companies is None:
-        companies = selected_employers(filters)
-    companies = set(companies) or ({p['employer'] for p in periods} if filters.get('period') else set())
+def _candidate_deposits(periods, deposits, period_links, filters):
+    selected = {p['name'] for p in periods}
+    months = {str(p['payroll_month'])[:7] for p in periods}
+    period_filter = any(filters.get(field) for field in PERIOD_FILTERS)
+    restricted = period_filter or filters.get('from_month') or filters.get('to_month')
+    links = defaultdict(set)
     for link in period_links:
         if link.get('period'):
             links[link['parent']].add(link['period'])
     parents = {}
     for deposit in deposits:
-        if not _has_pending_receipt(deposit):
-            continue
         if deposit.get('docstatus') != 1:
             deposit = dict(deposit, allocated_usd=0, justified_surplus_usd=0,
                            unclassified_usd=deposit.get('amount_usd'), allocation_detail='[]')
-        parents[deposit['name']] = deposit
         try:
             ledger = deposit.get('allocation_detail') or []
             if isinstance(ledger, str):
@@ -103,6 +101,35 @@ def build(periods, deposits, details, period_links, items, balances, filters, *,
                 links[deposit['name']].update(e['periodo'] for e in ledger if isinstance(e, dict) and e.get('periodo'))
         except (ValueError, TypeError):
             pass  # Cash attribution is marked unknown by deposit_positions.
+        # A later deposit can settle an earlier period. Use its date only
+        # when neither the period table nor the executed journal links it.
+        if restricted:
+            linked = links[deposit['name']]
+            if linked and linked.isdisjoint(selected):
+                continue
+            if not linked:
+                when = deposit.get('deposit_date')
+                if not when:
+                    continue
+                month = getdate(when).strftime('%Y-%m')
+                if (period_filter and month not in months) or not _within_month_range(month, filters):
+                    continue
+        parents[deposit['name']] = deposit
+    return parents, links
+
+
+def build(periods, deposits, details, period_links, items, balances, filters, *, companies=None, targets=()):
+    parents, links = _candidate_deposits(periods, (d for d in deposits if _has_pending_receipt(d)), period_links, filters)
+    return _pending_rows(periods, parents, details, links, items, balances, filters, companies, targets)
+
+
+def _pending_rows(periods, parents, details, links, items, balances, filters, companies, targets):
+    output = []
+    selected = {p['name']: p for p in periods}
+    company_months = {(p['employer'], str(p['payroll_month'])[:7]) for p in periods}
+    if companies is None:
+        companies = selected_employers(filters)
+    companies = set(companies) or ({p['employer'] for p in periods} if filters.get('period') else set())
     children = {r['name']: r for r in details}
     for position in deposit_positions(parents.values(), children.values(), targets):
         source = children.get(position.get('source_rows'), {})
@@ -161,15 +188,17 @@ def load(periods, filters):
         'unclassified_usd', 'cash_identity_status', 'consolidated_deposit', 'allocation_detail', 'accounting_source_key',
     ])) if frappe.has_permission('CN Remittance Allocation', 'read') else []
     deposits = [d for d in deposits if _has_pending_receipt(d)]
-    details = list(child_records('CN Remittance Detail', [d['name'] for d in deposits],
-        'CN Remittance Allocation', 'detail_rows', fields=[
+    period_links = child_records('CN Remittance Period', [d['name'] for d in deposits],
+        'CN Remittance Allocation', 'detail_periods', fields=['parent', 'period'])
+    parents, links = _candidate_deposits(periods, deposits, period_links, filters)
+    # Keep the complete evidence for each candidate, including other beneficiaries.
+    details = child_records('CN Remittance Detail', parents, 'CN Remittance Allocation', 'detail_rows',
+        parent_batch_size=24, page_size=2000, fields=[
             'name', 'parent', 'row_kind', 'employer', 'client_name', 'client_number', 'national_id', 'loan_number',
             'amount_usd', 'linked_usd', 'client_credit_usd', 'company_credit_usd', 'matched_targets', 'comments',
-            'application_comment', 'difference_reason', 'difference_notes']))
-    links = list(child_records('CN Remittance Period', [d['name'] for d in deposits],
-        'CN Remittance Allocation', 'detail_periods', fields=['parent', 'period']))
+            'application_comment', 'difference_reason', 'difference_notes'])
     items = list(records('CN Complementary Item', filters={**scope, 'docstatus': ['!=', 2]},
         fields=list(dict.fromkeys([*FIELDS, 'client_number', 'client_name', 'source_client_name', 'loan_number'])))) \
         if frappe.has_permission('CN Complementary Item', 'read') else []
-    return build(periods, deposits, details, links, items, load_balances(items), filters,
-                 companies=companies, targets=load_manual_targets(deposits))
+    return _pending_rows(periods, parents, details, links, items, load_balances(items), filters,
+                         companies, load_manual_targets(parents.values()))

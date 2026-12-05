@@ -66,15 +66,16 @@ def execute(filters=None):
         row["usd_currency"] = "USD"
     collection_rows = list(child_records(
         "CN Collection Row", [row.name for row in data if row.reconciliation_mode != "Historica"],
-        "CN Reconciliation Period", "collection_rows", fields=[
+        "CN Reconciliation Period", "collection_rows", parent_batch_size=24, page_size=2000, fields=[
             "name", "parent", "row_key", "client", "client_name", "national_id", "loan_number",
             "expected_usd", "expected_nio", "applied_usd", "remitted_usd",
-            "rounding_adjustment_usd", "remittance_detail", "first_exception_comment", "comments", "application_comment",
-            "cxc_difference_comment",
+            "rounding_adjustment_usd", "remittance_detail",
+            *(["first_exception_comment", "comments", "application_comment", "cxc_difference_comment"] if is_detail else []),
         ],
     ))
     claims = {}
-    summary, detail = build_views(data, collection_rows, load_direct_applications([row.name for row in data]), cash_claims=claims)
+    summary, detail = build_views(data, collection_rows, load_direct_applications([row.name for row in data]),
+                                  cash_claims=claims, detail_labels=is_detail)
     if is_detail:
         for row in detail:
             row["comments"] = "\n".join(

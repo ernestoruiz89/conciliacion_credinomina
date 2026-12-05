@@ -187,6 +187,31 @@ def test_unlinked_deposit_without_client_is_once_without_invented_period():
     assert build([deposit(deposit_date='2026-06-01', allocated_usd=0, unclassified_usd=40, allocation_detail='[]')], filters={'period':'P'}) == []
 
 
+def test_month_scope_reads_details_for_later_linked_and_current_unlinked_deposits():
+    ledger = deposit(name='LATER', deposit_date='2026-06-10')
+    table = deposit(name='TABLE', deposit_date='2026-06-10', allocation_detail='[]', allocated_usd=0, unclassified_usd=40)
+    unlinked = dict(table, name='MAY', deposit_date='2026-05-10')
+    outside = dict(table, name='JUNE')
+    different = dict(unlinked, name='OTHER')
+    deposits = [ledger, table, unlinked, outside, different]
+    links = [dict(parent='TABLE', period='P'), dict(parent='OTHER', period='P2')]
+    details = [detail(name='R-' + d['name'], parent=d['name']) for d in deposits]
+    filters = dict(from_month='2026-05-01', to_month='2026-05-31')
+
+    def children(doctype, parents, *args, **kwargs):
+        if doctype == 'CN Remittance Period':
+            assert set(parents) == {d['name'] for d in deposits}
+            return links
+        assert set(parents) == {'LATER', 'TABLE', 'MAY'}
+        return [row for row in details if row['parent'] in parents]
+
+    with patch.object(frappe, 'has_permission', return_value=True), \
+            patch.object(pending, 'records', side_effect=lambda dt, **kw: deposits if dt == 'CN Remittance Allocation' else []), \
+            patch.object(pending, 'child_records', side_effect=children), patch.object(pending, 'load_manual_targets', return_value=[]):
+        rows = pending.load([PERIOD], filters)
+    assert {(r['source_document'], r['name']) for r in rows} == {('LATER', 'P'), ('TABLE', 'P'), ('MAY', None)}
+
+
 def test_multi_period_cash_is_not_repeated_or_prorated():
     rows = build([deposit()], [detail()], [dict(parent='DEP', period='P2')],
                  periods=[PERIOD, dict(PERIOD, name='P2')])
