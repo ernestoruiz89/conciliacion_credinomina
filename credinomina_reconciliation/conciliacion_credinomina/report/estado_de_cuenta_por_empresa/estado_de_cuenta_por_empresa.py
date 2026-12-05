@@ -30,12 +30,14 @@ def execute(filters=None):
         scope.pop('component', None)
     section = selected_scope(filters)
     detail, cutoff = [], None
-    for company_scope in company_scopes(scope):
+    scopes = company_scopes(scope)
+    companies = tuple(s['employer'] for s in scopes if s.get('employer'))
+    for company_scope in scopes:
         if section != MANAGEMENT:
             detail.extend(load_core_detail(company_scope))
         if filters.get('cutoff_date') and section != CORE:
             from credinomina_reconciliation.historical_cutoff import load_cutoff, cutoff_message
-            snapshot = load_cutoff(company_scope)
+            snapshot = load_cutoff(company_scope, position_employers=companies)
             if cutoff is None:
                 cutoff = dict(snapshot, warnings=list(snapshot['warnings']))
             else:
@@ -84,8 +86,10 @@ def execute(filters=None):
     if cutoff:
         message += '<br>' + cutoff_message(cutoff)
     if filters.get('cutoff_date'):
-        data = [dict(row, cutoff_date=str(filters['cutoff_date']),
-                     cutoff_warning='; '.join(cutoff['warnings']) if cutoff else '') for row in data]
+        cutoff_date = str(filters['cutoff_date'])
+        warning = '; '.join(cutoff['warnings']) if cutoff else ''
+        for row in data:
+            row.update(cutoff_date=cutoff_date, cutoff_warning=warning)
     missing = sum(any(row.get(field) is None for field in CORE_FIELDS) if row['statement_scope'] == CORE
                   else row.get('management_amount_usd') is None for row in detail)
     if missing:

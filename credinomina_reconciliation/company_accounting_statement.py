@@ -82,15 +82,18 @@ def load_core_detail(filters):
     imports = {row['name']: row for row in records('CN Accounting Import', **import_company_scope(filters.get('employer')), fields=[
         'name', 'employer', 'currency', 'manual_fx_rate', 'creation', 'status',
         'source_file', 'file_hash', 'bulk_source_file', 'bulk_source_hash'])}
-    sources = list(child_records('CN Source Row', imports, 'CN Accounting Import', 'rows', fields=[
+    # A single import can hold thousands of lines. Keep each sorted parent
+    # group small and page through its original postings in larger chunks.
+    source_rows = child_records('CN Source Row', imports, 'CN Accounting Import', 'rows',
+        parent_batch_size=24, page_size=2000, fields=[
         'name', 'parent', 'idx', 'event_date', 'source_account', 'source_currency', 'source_debit',
         'source_credit', 'source_description', 'description', 'source_fx_rate', 'manual_fx_rate', 'fx_rate',
         'accounting_source_key', 'source_key', 'complementary_item', 'remittance_allocation', 'source_row',
         'client_name', 'client_number', 'loan_number', 'portfolio_client_name', 'portfolio_employer',
-        'voucher', 'tmov', 'tdoc', 'accounting_reference', 'event_type', 'accounting_classification', 'difference_reason']))
+        'voucher', 'tmov', 'tdoc', 'accounting_reference', 'event_type', 'accounting_classification', 'difference_reason'])
     # An imported application without original ledger evidence is operational
     # information, not a fabricated debit in the core.
-    sources = [row for row in sources if row.get('accounting_source_key') or row.get('source_account')
+    sources = [row for row in source_rows if row.get('accounting_source_key') or row.get('source_account')
                or money(row.get('source_debit')) or money(row.get('source_credit'))]
     for source in sources:
         source['portfolio_employer'] = imports[source['parent']].get('employer') or source.get('portfolio_employer')
@@ -116,21 +119,24 @@ def load_core_detail(filters):
 def core_detail(ledger, filters=None):
     filters = filters or {}
     result = []
+    start = getdate(filters['from_date']) if filters.get('from_date') else None
+    end = min((getdate(filters[field]) for field in ('to_date', 'cutoff_date') if filters.get(field)), default=None)
+    dimensions = [(key, filters[key]) for key in ('employer', 'source_account', 'source_currency') if filters.get(key)]
+    zero_amounts = dict.fromkeys(FIELDS, 0.0)
     for line in ledger:
         when = line.get('event_date')
         if not when:
             frappe.throw('Hay una línea del core sin fecha contable; revise el origen antes de calcular el saldo.')
-        if any(filters.get(field) and getdate(when) > getdate(filters[field]) for field in ('to_date', 'cutoff_date')):
-            continue
-        if filters.get('from_date') and getdate(when) < getdate(filters['from_date']):
-            continue
-        if any(filters.get(field) and line.get(field) != filters[field]
-               for field in ('employer', 'source_account', 'source_currency')):
+        if start or end:
+            day = getdate(when)
+            if (start and day < start) or (end and day > end):
+                continue
+        if any(line.get(key) != value for key, value in dimensions):
             continue
         document, doctype = next((line[key], kind) for key, kind in (
             ('accounting_import', 'CN Accounting Import'), ('complementary_item', 'CN Complementary Item'),
             ('remittance_allocation', 'CN Remittance Allocation')) if line.get(key))
-        values = {field: 0.0 for field in FIELDS}
+        values = zero_amounts.copy()
         for old, new in zip(MONEY_FIELDS, ('core_debit_nio', 'core_credit_nio', 'core_balance_nio',
                                          'core_debit_usd', 'core_credit_usd', 'core_balance_usd')):
             # USD originals have no original C$ amount, not an unknown conversion.

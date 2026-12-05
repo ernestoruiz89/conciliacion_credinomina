@@ -182,6 +182,25 @@ class CompanyStatementTests(unittest.TestCase):
                 statement.load_detail({})
             context.assert_not_called()
 
+    def test_current_detail_reads_client_rows_only_for_reported_deposits(self):
+        settled = self.deposit(name='SETTLED', amount_usd=10, allocated_usd=10, justified_surplus_usd=0, result='Conciliado')
+        review = dict(settled, name='REVIEW', detail_status='Revisar filas')
+        open_deposit = dict(settled, name='OPEN', allocated_usd=0, allocation_detail='[]')
+        outside = dict(open_deposit, name='OUTSIDE', deposit_date='2024-01-01')
+        def load_lines(deposits):
+            self.assertEqual({d['name'] for d in deposits}, {'REVIEW', 'OPEN'})
+            for d in deposits:
+                d['_statement_detail_rows'] = [dict(name='R', amount_usd=10, difference_reason='CLIENTE')]
+        with patch.object(frappe, 'has_permission', return_value=True), \
+             patch.object(statement, 'records', return_value=[settled, review, open_deposit, outside]), \
+             patch('credinomina_reconciliation.deposit_detail_classification.attach_details', side_effect=load_lines):
+            detail = statement.load_detail(dict(component='deposit_pending_usd', _include_deposit_details=True,
+                                                from_date='2025-01-01'))
+        rows = {row['source_document']: row for row in detail}
+        self.assertEqual(set(rows), {'REVIEW', 'OPEN'})
+        self.assertEqual(rows['REVIEW']['deposit_pending_usd'], 0)
+        self.assertEqual(rows['OPEN']['_deposit_detail_classification']['rows'][0]['_classified_pending_usd'], 10)
+
     def test_loaders_use_permission_scoped_parents_and_no_date_cut_on_settlement(self):
         def read(doctype, **kwargs):
             if 'reclassification_allocations' in kwargs['filters']:

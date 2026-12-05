@@ -12,12 +12,13 @@ COMPONENTS = {'A Favor Cliente': 'client_credit_usd', 'A Favor Empresa': 'compan
 
 def attach_details(deposits):
     from credinomina_reconciliation.report_records import child_records
-    by_name = {row['name']: row for row in deposits}
+    by_name = {row['name']: row for row in deposits if row.get('docstatus') == 1}
     for deposit in deposits:
         deposit['_statement_detail_rows'] = []
     if by_name:
         for row in child_records('CN Remittance Detail', by_name, 'CN Remittance Allocation', 'detail_rows',
-                                 fields=DETAIL_FIELDS, order_by='idx asc, name asc'):
+                                 fields=DETAIL_FIELDS, order_by='parent asc, idx asc, name asc',
+                                 parent_batch_size=24, page_size=2000):
             by_name[row['parent']]['_statement_detail_rows'].append(row)
 
 

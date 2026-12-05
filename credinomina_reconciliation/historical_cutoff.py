@@ -59,6 +59,27 @@ def _copy_detail(rows):
         if row.get('_deposit_detail_classification') is not None else {})) for row in rows]
 
 
+def _classify_selected_deposits(rows, deposit_evidence):
+    from credinomina_reconciliation.deposit_detail_classification import attach_details, prepare_details
+
+    selected = [row for row in rows if row.get('_component') == 'deposit_pending_usd'
+                and row['source_document'] in deposit_evidence]
+    missing = {}
+    for row in selected:
+        name = row['source_document']
+        deposit, credits = deposit_evidence[name]
+        if '_deposit_detail_classification' not in deposit:
+            missing[name] = (deposit, credits)
+    if missing:
+        attach_details([deposit for deposit, _credits in missing.values()])
+        for deposit, credits in missing.values():
+            deposit['_deposit_detail_classification'] = prepare_details(deposit, deposit['allocation_detail'], credits)
+            deposit.pop('_statement_detail_rows', None)
+    for row in selected:
+        deposit, _credits = deposit_evidence[row['source_document']]
+        row['_deposit_detail_classification'] = deepcopy(deposit['_deposit_detail_classification'])
+
+
 def _day(value):
     if not value:
         raise ValueError('No se puede reconstruir el corte: hay una operación sin fecha efectiva.')
@@ -114,7 +135,7 @@ def _company_difference(deposit, journal, sources):
 
 def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *, include_bridge=False,
                 include_position=False, include_statement=True, _detail_cache=None, _application_source_ids=None,
-                _owns_evidence=False, position_employers=()):
+                _owns_evidence=False, position_employers=(), _deferred_deposits=None):
     """Read-only projection. Shared inputs are copied before applying the cutoff."""
     from credinomina_reconciliation.company_statement import build_detail, filter_detail, summarize
 
@@ -383,9 +404,13 @@ def reconstruct(context, deposits, items, offsets, cutoff_date, filters=None, *,
             entries, assigned = [], money(0)
         deposit['allocated_usd'] = money_float(assigned)
         deposit['allocation_detail'] = [entry for entry, _key in entries]
-        if '_statement_detail_rows' in deposit:
+        if _deferred_deposits is not None:
+            # The management statement classifies only deposits surviving the
+            # presentation filters, using cash and reserves as of this cutoff.
+            _deferred_deposits[deposit['name']] = (deposit, credits)
+        elif '_statement_detail_rows' in deposit:
             from credinomina_reconciliation.deposit_detail_classification import prepare_details
-            deposit['_deposit_detail_classification'] = prepare_details(deposit, [entry for entry, _key in entries], credits)
+            deposit['_deposit_detail_classification'] = prepare_details(deposit, deposit['allocation_detail'], credits)
         for entry, key in entries:
             amount, kind = money(entry.get('importe_usd')), entry['tipo']
             if kind == COMPANY_DIFFERENCE:
@@ -560,9 +585,15 @@ def load_cutoff(filters, *, include_bridge=False, include_position=False, includ
         key = (frappe.local.site, frappe.session.user, cutoff, include_bridge, include_position, include_statement,
                bool(filters.get('_include_deposit_details')), position_employers)
         if projections is not None and key in projections:
-            return _select_projection(projections[key], filters)
+            shared, deferred_deposits = projections[key]
+            snapshot = _select_projection(shared, filters)
+            if deferred_deposits:
+                _classify_selected_deposits(snapshot['detail'], deferred_deposits)
+            return snapshot
+        include_details = bool(filters.get('_include_deposit_details'))
+        deferred_deposits = {} if include_details and include_statement and not (include_position or include_bridge) else None
         context, deposits, items, offsets = _load_evidence(include_bridge=include_bridge,
-            include_position=include_position, include_deposit_details=bool(filters.get('_include_deposit_details')))
+            include_position=include_position, include_deposit_details=include_details and deferred_deposits is None)
         from credinomina_reconciliation.cutoff_evidence import require_cutoff_evidence
         require_cutoff_evidence(context, deposits, items, cutoff)
         detail_cache = {} if projections is not None else None
@@ -571,9 +602,12 @@ def load_cutoff(filters, *, include_bridge=False, include_position=False, includ
         snapshot = reconstruct(context, deposits, items, offsets, cutoff, filters,
             include_bridge=include_bridge, include_position=include_position,
             include_statement=include_statement, _detail_cache=detail_cache, _owns_evidence=True,
-            position_employers=position_employers)
+            position_employers=position_employers, _deferred_deposits=deferred_deposits)
         if projections is not None:
-            projections[key] = dict(snapshot, detail=detail_cache['detail'], warnings=list(snapshot['warnings']))
+            projections[key] = (dict(snapshot, detail=detail_cache['detail'], warnings=list(snapshot['warnings'])),
+                                deferred_deposits)
+        if deferred_deposits:
+            _classify_selected_deposits(snapshot['detail'], deferred_deposits)
         return snapshot
     except ValueError as error:
         frappe.throw(str(error))

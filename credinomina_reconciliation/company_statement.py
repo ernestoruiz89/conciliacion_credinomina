@@ -319,16 +319,21 @@ def load_detail(filters):
                 'amount_usd', 'allocated_usd', 'justified_surplus_usd', 'unclassified_usd', 'detail_status', 'result', 'notes',
                 'cash_identity_status', 'cash_identity_reason', 'consolidated_deposit', 'linked_core_deposit', 'difference_reason',
                 *(['allocation_detail'] if filters.get('_include_deposit_details') else [])])) if wanted('deposit_pending_usd') else []
-    if filters.get('_include_deposit_details'):
-        from credinomina_reconciliation.deposit_detail_classification import attach_details, prepare_details
-        attach_details(deposits)
-        for deposit in deposits:
-            deposit['_deposit_detail_classification'] = prepare_details(deposit)
     accounting_items = list(records('CN Complementary Item', filters={**scope, 'docstatus': 1,
         'accounting_source_key': ['is', 'not set'], 'accounting_status': ['in', sorted(PENDING_REGISTRATION)]},
         fields=['name', 'employer', 'docstatus', 'accounting_source_key', 'accounting_status',
                 'posting_date', 'category', 'client_name', 'client_number', 'loan_number',
                 'period', 'reference', 'voucher', 'description', 'reason_type', 'subcategory', 'difference_reason'])) if component not in FIELDS else []
-    return build_detail(applications, core, credits, deposits, filters,
+    detail = build_detail(applications, core, credits, deposits, filters,
                         adjustment_receivables=load_receivables(employer=filters.get('employer')) if wanted('company_receivable_usd') or wanted('employee_receivable_usd') else [],
                         accounting_items=accounting_items)
+    if filters.get('_include_deposit_details'):
+        from credinomina_reconciliation.deposit_detail_classification import attach_details, prepare_details
+        # Read the client breakdown only for deposits that contribute a row.
+        # Keep zero-balance deposits flagged for review and all their evidence.
+        rows_by_deposit = {row['source_document']: row for row in detail if row['_component'] == 'deposit_pending_usd'}
+        shown = [deposit for deposit in deposits if deposit['name'] in rows_by_deposit]
+        attach_details(shown)
+        for deposit in shown:
+            rows_by_deposit[deposit['name']]['_deposit_detail_classification'] = prepare_details(deposit)
+    return detail

@@ -76,6 +76,19 @@ def test_grouped_origins_and_linked_item_count_each_physical_line_once():
     assert statement.summarize(rows)[0]['core_credit_usd'] == 110
 
 
+def test_mirror_uses_parent_provenance_and_preserves_distinct_physical_postings():
+    item = evidence('C', debit=10)
+    app = dict(item, name='R', parent='I', event_date=item['source_date'], source_currency=None, source_file_hash=None)
+    other = dict(app, name='R2', parent='I2')
+    parents = {name: dict(name=name, employer='ACEREAL', currency='USD', bulk_source_hash=key)
+               for name, key in [('I', 'FILE'), ('I2', 'OTHER')]}
+    rows = ledger([item], sources=[other, app], imports=parents)
+    assert {row['source_document'] for row in rows} == {'I', 'I2'}
+    assert statement.summarize(rows)[0]['core_debit_usd'] == 20
+    rows = ledger([dict(item, source_file_hash='THIRD')], sources=[other, app], imports=parents)
+    assert statement.summarize(rows)[0]['core_debit_usd'] == 30
+
+
 def test_date_filter_uses_each_original_posting_not_bank_date_or_classification_date():
     first = evidence('EARLY', credit=50)
     second = dict(evidence('LATE', credit=30), source_date='2026-06-01')

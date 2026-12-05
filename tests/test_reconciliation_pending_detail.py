@@ -296,12 +296,13 @@ def test_pending_detail_keeps_columns_and_suppresses_mixed_coverage_totals():
 def test_company_cutoff_merges_warnings_and_keeps_one_presentation():
     with patch('frappe.utils.formatdate', side_effect=str), \
             patch('credinomina_reconciliation.paying_employers.load_payer_map', return_value={'INDENICSA': {'CBC'}}), \
-            patch('credinomina_reconciliation.historical_cutoff.load_cutoff', side_effect=lambda scope: dict(
+            patch('credinomina_reconciliation.historical_cutoff.load_cutoff', side_effect=lambda scope, *, position_employers: dict(
                 cutoff_date=scope['cutoff_date'], detail=[], warnings=[scope['employer']])) as cutoff, \
             patch.object(statement, 'load_deposit_differences', return_value=[]):
         result = statement.execute(dict(employer='INDENICSA', include_paying_companies=1,
             cutoff_date='2026-05-31', statement_scope='Gestión'))
         assert [c.args[0]['employer'] for c in cutoff.call_args_list] == ['CBC', 'INDENICSA']
+        assert all(c.kwargs['position_employers'] == ('CBC', 'INDENICSA') for c in cutoff.call_args_list)
         assert 'CBC' in result[2] and 'INDENICSA' in result[2]
 
 
@@ -311,9 +312,10 @@ def test_bridge_expands_per_company_without_combining_their_balances():
             patch('credinomina_reconciliation.paying_employers.load_payer_map', return_value={'INDENICSA': {'CBC'}}), \
             patch.object(bridge, 'load_core_detail', return_value=[]), \
             patch.object(bridge, 'load_cutoff', side_effect=lambda scope, **kw: dict(
-                cutoff_date=scope['cutoff_date'], warnings=[])), \
+                cutoff_date=scope['cutoff_date'], warnings=[])) as cutoff, \
             patch.object(bridge, 'build_bridge', side_effect=lambda core, snapshot, employer: [dict(employer=employer)]), \
             patch.object(bridge, 'load_deposit_differences', return_value=[]), \
             patch('credinomina_reconciliation.difference_reasons.attach_treatments'):
         rows = bridge.execute(dict(employer='INDENICSA', include_paying_companies=1, cutoff_date='2026-05-31'))[1]
         assert [row['employer'] for row in rows] == ['CBC', 'INDENICSA']
+        assert all(c.kwargs['position_employers'] == ('CBC', 'INDENICSA') for c in cutoff.call_args_list)

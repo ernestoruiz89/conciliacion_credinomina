@@ -71,7 +71,9 @@ def build_rows(sources, imports, items, clients=(), deposits=(), *, collections=
     for client in clients:
         by_client[client.get("client_number")].append(client)
     seen, represented_items, represented_deposits = set(), set(), set()
-    represented_evidence = defaultdict(list)
+    # Only complementary items can be mirrors in the second pass. Index
+    # source references for those keys and resolve provenance when comparing.
+    represented_evidence = {item['accounting_source_key']: [] for item in items if item.get('accounting_source_key')}
     output, duplicates = [], 0
 
     def provenance(row, parent=None):
@@ -160,10 +162,11 @@ def build_rows(sources, imports, items, clients=(), deposits=(), *, collections=
         parent = imports.get(source.get("parent"))
         if not parent:
             continue
-        evidence = provenance(source, parent)
-        represented_evidence[source.get("accounting_source_key")].append(evidence)
+        mirrors = represented_evidence.get(source.get("accounting_source_key"))
+        if mirrors is not None:
+            mirrors.append(source)
         item = by_item.get(source.get("complementary_item"))
-        if item and same_ledger_evidence(evidence, item):
+        if item and same_ledger_evidence(provenance(source, parent), item):
             represented_items.add(item["name"])
         else:
             item = None
@@ -175,7 +178,7 @@ def build_rows(sources, imports, items, clients=(), deposits=(), *, collections=
         if not item.get("accounting_source_key"):
             continue  # Manually created fees/offsets are not evidence of an imported ledger.
         if item["name"] in represented_items or any(
-            same_ledger_evidence(item, source)
+            same_ledger_evidence(item, provenance(source, imports[source["parent"]]))
             for source in represented_evidence.get(item["accounting_source_key"], [])
         ):
             continue

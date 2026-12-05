@@ -35,9 +35,14 @@ def _number(value):
 @reuse_cutoff_projection
 def execute(filters):
     scopes = company_scopes(filters)
-    if len(scopes) > 1:
-        results = [execute(scope) for scope in scopes]
-        return results[0][0], [row for result in results for row in result[1]], '<br>'.join(dict.fromkeys(result[2] for result in results))
+    companies = tuple(scope['employer'] for scope in scopes if scope.get('employer'))
+    results = [_company_bridge(scope, companies) for scope in scopes]
+    if len(results) == 1:
+        return results[0]
+    return results[0][0], [row for result in results for row in result[1]], '<br>'.join(dict.fromkeys(result[2] for result in results))
+
+
+def _company_bridge(filters, companies):
     if (any(filters.get(field) for field in SCOPED_FILTERS)
             or str(filters.get('accounting_queue') or '0') in {'1', 'True'}
             or filters.get('statement_scope') not in (None, '', 'Todos')):
@@ -46,7 +51,7 @@ def execute(filters):
     scope = dict(employer=filters.get('employer'), cutoff_date=filters.get('cutoff_date') or nowdate())
     validate_dates(scope)
     core = load_core_detail(scope)
-    snapshot = load_cutoff(scope, include_bridge=True)
+    snapshot = load_cutoff(scope, include_bridge=True, position_employers=companies)
     rows = build_bridge(core, snapshot, scope.get('employer'))
     for difference in load_deposit_differences(scope):
         rows.append(dict(difference, bridge_row_type='documentary',
@@ -113,6 +118,7 @@ def build_bridge(core, snapshot, employer=None):
         if left is not None and right is not None and left[0] == right[0]:
             parents[root(right)] = root(left)
 
+    core_amounts = defaultdict(list)
     for line in core:
         if line.get('remittance_allocation'):
             kind, name = 'deposit', line['remittance_allocation']
@@ -124,6 +130,7 @@ def build_bridge(core, snapshot, employer=None):
             kind, name = 'unlinked', line.get('evidence_key') or line['source_document']
         key = node(line.get('employer'), kind, name, line)
         if key is not None:
+            core_amounts[key[0]].append(line.get('core_balance_usd'))
             ledger[key].append(line)
             add(key, None if line.get('core_balance_usd') is None else -money(line['core_balance_usd']))
 
@@ -190,7 +197,9 @@ def build_bridge(core, snapshot, employer=None):
         changes[key[0]].append(row)
 
     liabilities = defaultdict(list)
+    management_amounts = defaultdict(list)
     for row in detail:
+        management_amounts[row.get('employer') or ''].append(row.get('balance_usd'))
         if row.get('_component') == TRANSFERRED_CREDIT:
             liabilities[row.get('employer') or ''].append(dict(row, bridge_row_type='documentary',
                 bridge_concept=_('Saldo a favor trasladado al pasivo'),
@@ -198,8 +207,8 @@ def build_bridge(core, snapshot, employer=None):
 
     output = []
     for company in sorted(companies):
-        original = _total(row.get('core_balance_usd') for row in core if (row.get('employer') or '') == company)
-        target = _total(row.get('balance_usd') for row in detail if (row.get('employer') or '') == company)
+        original = _total(core_amounts[company])
+        target = _total(management_amounts[company])
         lines = sorted(changes[company], key=lambda row: (str(row.get('event_date') or ''), row.get('source_document') or ''))
         explained = _total(row['statement_amount_usd'] for row in lines)
         remainder = None if any(value is None for value in (original, target, explained)) else target - original - explained

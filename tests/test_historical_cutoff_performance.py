@@ -198,6 +198,33 @@ class CutoffReportReuseTests(unittest.TestCase):
         report()
         self.assertEqual(self.context_read.call_count, 4)
 
+    def test_reads_only_returned_deposit_details_with_cash_available_at_cutoff(self):
+        self.sources[1]['event_date'] = '2026-09-15'
+        for entry in self.deposit['allocation_detail']:
+            entry['fila_detalle'] = 'R'
+        other = dict(self.deposit, name='D2', employer='B', amount_usd=25, allocation_detail=[])
+        deposits = [self.deposit, other, dict(other, name='FUTURE', deposit_date='2026-09-01')]
+        self.reads.side_effect = lambda doctype, **kwargs: copy.deepcopy(deposits) if doctype == 'CN Remittance Allocation' else []
+        reads = []
+        def attach(docs):
+            reads.append([doc['name'] for doc in docs])
+            for doc in docs:
+                doc['_statement_detail_rows'] = [dict(name='R', amount_usd=doc['amount_usd'],
+                    difference_reason='CLIENTE', client_credit_usd=8)]
+        @historical_cutoff.reuse_cutoff_projection
+        def report():
+            for filters, expected in [(self.filters[0], 20), (self.filters[1], 25), (self.filters[0], 20)]:
+                snapshot = historical_cutoff.load_cutoff(dict(filters, _include_deposit_details=True))
+                row, = [row for row in snapshot['detail'] if row['_component'] == 'deposit_pending_usd']
+                detail, = row['_deposit_detail_classification']['rows']
+                self.assertEqual(detail['_classified_pending_usd'], expected)
+                self.assertEqual(row['balance_usd'], -expected)
+                detail['_classified_pending_usd'] = 999
+        with patch('credinomina_reconciliation.deposit_detail_classification.attach_details', side_effect=attach):
+            report()
+        self.assertEqual(reads, [['D'], ['D2']])
+        self.context_read.assert_called_once()
+
     def test_operational_projection_cache_never_replaces_company_statement(self):
         @historical_cutoff.reuse_cutoff_projection
         def report():

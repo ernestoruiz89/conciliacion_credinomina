@@ -219,7 +219,8 @@ def test_entry_point_is_dated_and_preserves_report_data_for_export():
             patch.object(bridge, 'nowdate', return_value='2025-05-31'):
         columns, rows, message = report.execute(dict(view_mode='Conciliación', employer='E', compact_view=1))
     core.assert_called_once_with(dict(employer='E', cutoff_date='2025-05-31'))
-    cut.assert_called_once_with(dict(employer='E', cutoff_date='2025-05-31'), include_bridge=True)
+    cut.assert_called_once_with(dict(employer='E', cutoff_date='2025-05-31'), include_bridge=True,
+                                position_employers=('E',))
     assert [col['fieldname'] for col in columns if col['fieldtype'] == 'Currency' and not col.get('hidden')] == [
         'statement_amount_usd', 'transferred_credit_pending_usd', 'pending_core_difference_usd']
     assert rows[-1]['bridge_concept'] == 'Saldo de gestión'
