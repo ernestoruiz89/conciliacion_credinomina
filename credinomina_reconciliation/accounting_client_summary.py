@@ -82,16 +82,35 @@ def _client_group_key(row, index):
                 ('row', row.get('name') or index))
 
 
+def historical_amounts(row, document):
+    """Cash, rounding and customer credit from a linked historical application."""
+    if row.get('match_status') != 'Conciliado' or not (row.get('historical_period') or document.get('historical_period')):
+        return 0, 0, 0
+    detail = entries(row.get('historical_detail'))
+    return (row.get('historical_remitted_usd') or 0,
+            sum_money(item.get('diferencia_usd') for item in detail),
+            sum_money(item.get('importe_usd') for item in detail
+                      if item.get('saldo_a_favor') or item.get('origen') == 'Saldo a favor'))
+
+
+def balance_after_assignment(net, paid, rounding):
+    if net is None or paid is None or rounding is None:
+        return None, ''
+    remaining = money(net) + money(rounding) - money(paid)
+    if remaining < 0:
+        return money(0), 'Asignación mayor al aplicado neto; revise la distribución.'
+    return remaining, ''
+
+
 def build_summary(document, collections, *, collection_usage=None, group_by_row=False):
     customers, claims = {}, defaultdict(list)
 
     def add(group, net, paid=0, rounding=0, reason='', credit=0):
         for field, value in [('applied_usd', net), ('assigned_usd', paid), ('rounding_usd', rounding), ('credit_usd', credit)]:
             group[field] = None if value is None or group[field] is None else group[field] + money(value)
-        balance = None if any(v is None for v in (net, paid, rounding)) else max(money(net) + money(rounding) - money(paid), money(0))
+        balance, excess = balance_after_assignment(net, paid, rounding)
         group['balance_usd'] = None if balance is None or group['balance_usd'] is None else group['balance_usd'] + balance
-        if net is not None and paid is not None and rounding is not None and money(paid) > money(net) + money(rounding):
-            reason = 'Asignación mayor al aplicado neto; revise la distribución.'
+        reason = excess or reason
         if reason:
             group['observations'].add(reason)
 
@@ -112,11 +131,8 @@ def build_summary(document, collections, *, collection_usage=None, group_by_row=
             continue
         historical = row.get('historical_period') or document.get('historical_period') or document.get('historical_backfill') or row.get('processing_route') == 'Historica'
         if historical:
-            linked = row.get('match_status') == 'Conciliado' and (row.get('historical_period') or document.get('historical_period'))
-            add(group, net, row.get('historical_remitted_usd') or 0 if linked else 0,
-                sum_money(item.get('diferencia_usd') for item in entries(row.get('historical_detail'))) if linked else 0,
-                credit=sum_money(item.get('importe_usd') for item in entries(row.get('historical_detail'))
-                                 if item.get('saldo_a_favor') or item.get('origen') == 'Saldo a favor') if linked else 0)
+            paid, rounding, credit = historical_amounts(row, document)
+            add(group, net, paid, rounding, credit=credit)
             continue
         links = collection_links(row, net)
         linked = sum_money(link.get('amount_usd') for link in links)

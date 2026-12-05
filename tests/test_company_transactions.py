@@ -322,7 +322,7 @@ class CompanyTransactionsTests(unittest.TestCase):
                 patch.object(frappe, "get_all", return_value=rows) as children:
             result = report.get_month_detail("2024", "2", "A", state="Parcial", search="ana")
         self.assertEqual(listed.call_args.kwargs["or_filters"], [["employer", "=", "A"], ["employer", "is", "not set"]])
-        self.assertEqual(children.call_args.kwargs["filters"]["event_date"], ["between", ["2024-01-01", "2024-12-31"]])
+        self.assertEqual(children.call_args.kwargs["filters"]["event_date"], ["between", ["2024-02-01", "2024-02-29"]])
         self.assertEqual(result["filtered_count"], 1)
         row = result["rows"][0]
         self.assertEqual((row["net_usd"], row["assigned_usd"], row["pending_usd"]), (80, 30, 50))
@@ -477,6 +477,40 @@ class CompanyTransactionsTests(unittest.TestCase):
             result = report.execute({"year": 2025})
         self.assertEqual(result[1], [])
         children.assert_not_called()
+
+    def test_historical_headers_read_only_visible_dates_and_operative_headers_keep_the_year(self):
+        parents = [frappe._dict(name=name, employer="A", status=status, historical_period=period,
+                                historical_backfill=backfill) for name, status, period, backfill in (
+            ("PERIOD", "Importado", "P", 0), ("BACKFILL", "Importado", "", 1),
+            ("DRAFT", "Borrador", "", 0), ("OPERATIVE", "Importado", "", 0))]
+        year = ["2025-01-01", "2025-12-31"]
+        month = ["2025-10-01", "2025-10-15"]
+        with patch.object(frappe, "get_list", return_value=parents), patch.object(frappe, "get_all", return_value=[]) as read:
+            report.load_transactions("Aplicaciones", True, {}, year, detail=True, visible_dates=month)
+        dates_by_parent = {name: call.kwargs["filters"]["event_date"][1] for call in read.call_args_list
+                           for name in call.kwargs["filters"]["parent"][1]}
+        self.assertEqual(dates_by_parent, {"PERIOD": month, "BACKFILL": month, "DRAFT": month, "OPERATIVE": year})
+
+    def test_legacy_company_resolution_only_reads_referenced_claims_of_visible_periods(self):
+        parents = [frappe._dict(name="I", status="Importado", employer="")]
+        rows = [frappe._dict(name=name, parent="I", event_date="2025-08-15", collection_row_id=claim,
+                             historical_period=period, portfolio_employer="C") for name, claim, period in (
+            ("BY-CLAIM", "CLAIM", ""), ("BY-PERIOD", "UNUSED", "PERIOD"),
+            ("RESTRICTED", "OTHER", "HIDDEN"), ("BY-PORTFOLIO", "", ""))]
+        periods = [frappe._dict(name="PERIOD", employer="A"), frappe._dict(name="CLAIM-PERIOD", employer="B")]
+        def children(doctype, **kwargs):
+            if doctype == "CN Source Row":
+                return rows
+            self.assertEqual(doctype, "CN Collection Row")
+            self.assertEqual(kwargs["filters"], {"name": ["in", ["CLAIM"]],
+                "parent": ["in", [period.name for period in periods]],
+                "parenttype": "CN Reconciliation Period", "parentfield": "collection_rows"})
+            return [frappe._dict(name="CLAIM", parent="CLAIM-PERIOD")]
+        with patch.object(frappe, "get_list", return_value=parents), patch.object(report, "readable_records", return_value=periods), \
+             patch.object(frappe, "has_permission", return_value=True), patch.object(frappe, "get_all", side_effect=children):
+            records, _, _ = report.load_transactions("Aplicaciones", False, {}, ["2025-01-01", "2025-12-31"])
+        self.assertEqual({row["name"]: row["employer"] for row in records},
+                         {"BY-CLAIM": "B", "BY-PERIOD": "A", "BY-PORTFOLIO": "C"})
 
     def test_report_is_registered_in_workspace_with_operator_roles(self):
         root = Path(__file__).resolve().parents[1] / "credinomina_reconciliation"

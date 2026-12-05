@@ -26,7 +26,7 @@ class CompanyTransactionsCutoffTests(unittest.TestCase):
             row._balance = dict(used_label="Ajustado", management_pending_usd=None, management_status="")
             sources.append(row)
         parents = {"I": frappe._dict(name="I", employer="A", status="Importado", historical_period="P")}
-        def loader(kind, drafts, scoped, dates, detail=False):
+        def loader(kind, drafts, scoped, dates, detail=False, *, visible_dates=None):
             selected = [row for row in sources if dates[0] <= row.event_date <= dates[1]]
             return ([dict(name=row.name, employer="A", date=row.event_date, state="Parcial") for row in selected], selected, parents)
         return sources, loader
@@ -94,6 +94,8 @@ class CompanyTransactionsCutoffTests(unittest.TestCase):
             detail = report.get_month_detail(2025, 4, "A", cutoff_date="2025-04-15")
         self.assertEqual(query.call_args_list[0].args[3], ["2025-01-01", "2025-12-31"])
         self.assertEqual(query.call_args_list[1].args[3], ["2025-01-01", "2025-12-31"])
+        self.assertEqual(query.call_args_list[0].kwargs["visible_dates"], ["2025-01-01", "2025-04-15"])
+        self.assertEqual(query.call_args_list[1].kwargs["visible_dates"], ["2025-04-01", "2025-04-15"])
         self.assertEqual(matrix["m04_state"], "Revisar distribución")
         self.assertTrue(all(row["state"] == "Revisar distribución" for row in detail["rows"]))
 
@@ -112,3 +114,18 @@ class CompanyTransactionsCutoffTests(unittest.TestCase):
         self.assertEqual(first["totals"]["original_usd"], 10500)
         self.assertEqual(found["filtered_count"], 1)
         self.assertEqual(found["totals"]["original_usd"], 100)
+
+    def test_modal_skips_unused_history_but_preserves_the_user_filter(self):
+        _, loader = self.fixture("Depósitos")
+        evidence = {"1": [{"performed_by": "Ana"}]}
+        with patch.object(report, "load_transactions", side_effect=loader), \
+             patch.object(report.reconciliation_trace, "histories", return_value=evidence) as history:
+            detail = report.get_month_detail(2025, 4, "A", "Depósitos", include_history=0)
+            history.assert_not_called()
+            self.assertEqual(detail["filtered_count"], 3)
+            filtered = report.get_month_detail(2025, 4, "A", "Depósitos", reconciled_by="Ana", include_history=0)
+            history.assert_called_once()
+            self.assertEqual(history.call_args.args[-1], "Ana")
+            self.assertEqual([row["name"] for row in filtered["rows"]], ["1"])
+            with_history = report.get_month_detail(2025, 4, "A", "Depósitos")
+            self.assertEqual(with_history["rows"][0]["reconciliation_history"], evidence["1"])

@@ -51,6 +51,7 @@ const payload = (rows, totals = {original_usd: 10500, adjustment_usd: 2100, comp
     assert.ok(dialog.html.includes("Cargando"));
     assert.ok(!dialog.fields[0].options.includes("<script>"));
     assert.equal(calls[0].args.month, 4);
+    assert.equal(calls[0].args.include_history, 0);
     assert.equal(calls[0].args.cutoff_date, "2025-04-30");
     assert.ok(dialog.fields[0].options.includes("Fecha de corte: LOCAL(2025-04-30)"));
     assert.equal(calls[0].args.state, "Revisar distribución");

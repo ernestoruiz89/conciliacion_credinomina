@@ -11,7 +11,7 @@ from credinomina_reconciliation.company_transactions import (
 from credinomina_reconciliation import complementary_transactions
 from credinomina_reconciliation import reconciliation_trace
 from credinomina_reconciliation.application_context import import_company_scope, application_employer
-from credinomina_reconciliation.report_records import records as readable_records, child_records
+from credinomina_reconciliation.report_records import records as readable_records
 from credinomina_reconciliation.rounding import money, money_float, sum_money
 
 TRANSACTION_DOCTYPES = {"Aplicaciones": "CN Accounting Import", "Depósitos": "CN Remittance Allocation",
@@ -41,12 +41,27 @@ def normalize_cutoff(value):
         frappe.throw(_("Indique una fecha de corte válida."))
 
 
-def filter_cutoff(records, sources, cutoff):
-    if not cutoff:
-        return records, sources
-    selected = [row for row in records if row.get("date") and str(row["date"])[:10] <= cutoff]
-    names = {row["name"] for row in selected}
-    return selected, [row for row in sources if row["name"] in names]
+def _load_window(kind, drafts, scope, year, dates, cutoff, *, detail=False):
+    start, end = dates
+    if cutoff:
+        end = min(end, cutoff)
+    if end < start:
+        return [], [], {}, {}, {}
+    # Shared claims use all applications of the year to detect excessive links.
+    # Only the selected dates need a monetary result or contribute to totals.
+    visible_dates = [start, end]
+    query_dates = [f"{year}-01-01", f"{year}-12-31"] if kind == "Aplicaciones" else visible_dates
+    records, annual_sources, parents = load_transactions(kind, drafts, scope, query_dates, detail=detail,
+        visible_dates=visible_dates if visible_dates != query_dates else None)
+    sources = annual_sources
+    if query_dates != visible_dates or cutoff:
+        date_field = "deposit_date" if kind == "Depósitos" else "event_date"
+        sources = [row for row in sources if start <= str(row.get(date_field) or "")[:10] <= end]
+        names = {row["name"] for row in sources}
+        records = [record for record in records if record["name"] in names]
+    progress, collections = (_application_progress(records, sources, parents, annual_sources=annual_sources)
+                             if kind == "Aplicaciones" else ({}, {}))
+    return records, sources, parents, progress, collections
 
 
 def execute(filters=None):
@@ -72,11 +87,7 @@ def execute(filters=None):
         frappe.throw(_("No tiene permiso para consultar estas transacciones."), frappe.PermissionError)
     dates = [f"{year}-01-01", f"{year}-12-31"]
     scoped = {"employer": filters.employer} if filters.get("employer") else {}
-    records, sources, by_name = load_transactions(kind, drafts, scoped, dates)
-    progress, collections = _application_progress(records, sources, by_name) if kind == "Aplicaciones" else ({}, {})
-    # Resolve current shared coverage using the full annual context first.
-    # The cutoff limits transaction dates, rather than replaying past balances.
-    records, sources = filter_cutoff(records, sources, cutoff)
+    records, sources, by_name, progress, collections = _load_window(kind, drafts, scoped, year, dates, cutoff)
     user = str(filters.get("reconciled_by") or "").strip()
     if user:
         records, sources = filter_user(kind, records, sources, collections, user)
@@ -297,7 +308,44 @@ def filter_user(kind, records, sources, collections, user):
             [row for row in sources if row["name"] in selected])
 
 
-def load_transactions(kind, drafts, scoped, dates, detail=False):
+def _application_rows(parents, dates, visible_dates, detail):
+    fields = ["name", "parent", "event_date", "effective", "match_status",
+              "historical_remitted_usd", "application_adjustment_usd", "event_type", "amount", "currency",
+              "equivalent_amount", "equivalent_currency", "fx_basis", "manual_fx_rate", "historical_period",
+              "historical_detail", "processing_route", "collection_row_id", "application_allocation_detail",
+              "client", "client_number", "national_id", "client_name", "loan_number", "portfolio_employer"]
+    if detail:
+        fields += ["idx", "reference", "voucher", "receipt", "deposit_match_status", "deposit_match_reason",
+                   "match_reason", "difference_reason"]
+    windows = defaultdict(list)
+    for parent in parents:
+        # Only operative imports can share a collection across months. Historical
+        # imports carry their own cash evidence on each application.
+        own_evidence = parent.historical_period or parent.historical_backfill or parent.status not in IMPORTED
+        window = visible_dates if visible_dates and own_evidence else dates
+        windows[tuple(window)].append(parent.name)
+    for window, names in windows.items():
+        for offset in range(0, len(names), 500):
+            yield from frappe.get_all("CN Source Row", filters={"parent": ["in", names[offset:offset + 500]],
+                "parenttype": "CN Accounting Import", "parentfield": "rows", "event_type": "Aplicacion",
+                "event_date": ["between", list(window)], "docstatus": ["!=", 2]}, fields=fields, limit_page_length=0)
+
+
+def _linked_collections(ids, periods, fields):
+    result = {}
+    names = sorted(ids)
+    parents = list(periods)
+    if parents:
+        for offset in range(0, len(names), 500):
+            rows = frappe.get_all("CN Collection Row",
+                filters={"name": ["in", names[offset:offset + 500]], "parent": ["in", parents],
+                         "parenttype": "CN Reconciliation Period", "parentfield": "collection_rows"},
+                fields=fields, limit_page_length=0)
+            result.update((row.name, row) for row in rows)
+    return result
+
+
+def load_transactions(kind, drafts, scoped, dates, detail=False, *, visible_dates=None):
     """Shared permission-scoped selection for both the grid and its drill-down."""
     if kind in complementary_transactions.KINDS:
         return complementary_transactions.load_transactions(kind, drafts, scoped, dates, detail)
@@ -317,34 +365,26 @@ def load_transactions(kind, drafts, scoped, dates, detail=False):
         legacy = any(not parent.get("employer") for parent in parents)
         periods = {row.name: row for row in readable_records("CN Reconciliation Period",
             fields=["name", "employer"])} if legacy and frappe.has_permission("CN Reconciliation Period", "read") else {}
-        collections = {row.name: row for row in child_records("CN Collection Row", periods,
-            "CN Reconciliation Period", "collection_rows", fields=["name", "parent"])} if legacy else {}
-        names = list(by_name)
+        rows = _application_rows(parents, dates, visible_dates, detail)
+        collections = {}
+        if periods:
+            rows = list(rows)
+            # Only legacy rows without a period fall back to the collection's employer.
+            claims = {row.collection_row_id for row in rows if row.collection_row_id and not row.historical_period
+                      and not by_name[row.parent].employer and not by_name[row.parent].historical_period}
+            collections = _linked_collections(claims, periods, ["name", "parent"])
         sources = []
-        for offset in range(0, len(names), 500):
-            # Access child rows only through permission-filtered parent records.
-            rows = frappe.get_all("CN Source Row", filters={"parent": ["in", names[offset:offset + 500]],
-                "parenttype": doctype, "parentfield": "rows", "event_type": "Aplicacion",
-                "event_date": ["between", dates], "docstatus": ["!=", 2]},
-                fields=["name", "parent", "event_date", "effective", "match_status", "deposit_match_status",
-                        "historical_remitted_usd", "application_adjustment_usd", "event_type", "amount", "currency",
-                        "equivalent_amount", "equivalent_currency", "fx_basis", "manual_fx_rate",
-                        "historical_period", "historical_detail", "processing_route", "collection_row_id", "application_allocation_detail",
-                        "client", "client_number", "national_id", "client_name", "loan_number", "portfolio_employer"]
-                        + (["idx", "reference", "voucher", "receipt", "deposit_match_reason", "match_reason", "difference_reason"] if detail else []),
-                limit_page_length=0)
-            for row in rows:
-                parent = by_name[row.parent]
-                if not parent.get("employer") and (row.get("historical_period") or parent.get("historical_period")) not in (None, "", *periods):
-                    continue  # Do not expose an inaccessible legacy period.
-                resolved = application_employer(row, parent, periods, collections)
-                if (isinstance(company, str) and resolved != company) or (isinstance(company, list) and resolved):
-                    continue
-                row["report_employer"] = resolved
-                sources.append(row)
-                # State is resolved after loading the monetary evidence for ALL
-                # rows, including those whose saved label says "conciliado".
-                records.append({"name": row.name, "employer": resolved, "date": row.event_date, "state": "Pendiente"})
+        for row in rows:
+            parent = by_name[row.parent]
+            period = row.get("historical_period") or parent.get("historical_period")
+            if not parent.get("employer") and period and period not in periods:
+                continue  # Do not expose an inaccessible legacy period.
+            resolved = application_employer(row, parent, periods, collections)
+            if (isinstance(company, str) and resolved != company) or (isinstance(company, list) and resolved):
+                continue
+            row["report_employer"] = resolved
+            sources.append(row)
+            records.append({"name": row.name, "employer": resolved, "date": row.event_date, "state": "Pendiente"})
         return records, sources, by_name
     else:
         rows = frappe.get_list(doctype, filters={**scoped, "docstatus": ["in", [0, 1]] if drafts else 1,
@@ -372,7 +412,6 @@ def load_transactions(kind, drafts, scoped, dates, detail=False):
 def load_application_collections(sources, imports):
     """Batch-read operative claims irrespective of their saved workflow label."""
     from credinomina_reconciliation.accounting_client_summary import collection_links
-    from credinomina_reconciliation.reconciliation import converted_amount
     ids = set()
     for row in sources:
         parent = imports[row["parent"]]
@@ -380,7 +419,7 @@ def load_application_collections(sources, imports):
         if (not historical and parent.get("status") in IMPORTED and row.get("effective")
                 and row.get("match_status") != "Ignorado"):
             try:
-                ids.update(link.get("collection_row_id") for link in collection_links(row, converted_amount(row, "USD")))
+                ids.update(link.get("collection_row_id") for link in collection_links(row, None))
             except (ValueError, TypeError):
                 continue  # Display the row as inconsistent rather than trusting its saved label.
     ids.discard(None)
@@ -388,22 +427,16 @@ def load_application_collections(sources, imports):
     if not ids or not frappe.has_permission("CN Reconciliation Period", "read"):
         return {}
     parents = frappe.get_list("CN Reconciliation Period", pluck="name", limit_page_length=0)
-    if not parents:
-        return {}
-    result = {}
-    names = sorted(ids)
-    for offset in range(0, len(names), 500):
-        result.update({row.name: row for row in frappe.get_all("CN Collection Row",
-            filters={"name": ["in", names[offset:offset + 500]], "parent": ["in", parents],
-                     "parenttype": "CN Reconciliation Period", "parentfield": "collection_rows"},
-            fields=["name", "parent", "applied_usd", "remittance_detail", "rounding_adjustment_usd"], limit_page_length=0)})
-    return result
+    return _linked_collections(ids, parents, ["name", "parent", "applied_usd", "remittance_detail", "rounding_adjustment_usd"])
 
 
-def _application_progress(records, sources, imports):
+def _application_progress(records, sources, imports, *, annual_sources=None):
     """One read-only monetary snapshot for filters, counts and displayed detail."""
-    collections = load_application_collections(sources, imports)
-    progress = application_progress_index(sources, imports, collections)
+    if not sources:
+        return {}, {}
+    context = sources if annual_sources is None else annual_sources
+    collections = load_application_collections(context, imports)
+    progress = application_progress_index(context, imports, collections, selected_sources=sources)
     for record in records:
         record["state"] = progress[record["name"]]["state"]
     return progress, collections
@@ -429,7 +462,8 @@ def columns(visualization="Número de transacciones", pending_only_table=False):
 
 @frappe.whitelist()
 def get_month_detail(year, month, employer, transaction_type="Aplicaciones", include_drafts=0, state="", search="", start=0,
-                     only_differences=0, reconciled_by="", cutoff_date="", visualization="Número de transacciones"):
+                     only_differences=0, reconciled_by="", cutoff_date="", visualization="Número de transacciones",
+                     include_history=1):
     """Read-only detail of one cell, with the same inclusion rules as the report."""
     from credinomina_reconciliation.rounding import money, money_float
 
@@ -446,17 +480,8 @@ def get_month_detail(year, month, employer, transaction_type="Aplicaciones", inc
     year, month = int(year), int(month)
     dates = [f"{year}-{month:02}-01", f"{year}-{month:02}-{monthrange(year, month)[1]}"]
     scope = {"employer": employer} if employer else {"employer": ["is", "not set"]}
-    # Use the same annual application context as the calendar before filtering
-    # the requested month. A shared claim's inconsistent links must not appear
-    # settled merely because its other applications are in a different month.
-    context_dates = [f"{year}-01-01", f"{year}-12-31"] if transaction_type == "Aplicaciones" else dates
-    records, sources, parents = load_transactions(transaction_type, bool(cint(include_drafts)), scope, context_dates, detail=True)
-    progress, collections = _application_progress(records, sources, parents) if transaction_type == "Aplicaciones" else ({}, {})
-    records, sources = filter_cutoff(records, sources, cutoff)
-    if transaction_type == "Aplicaciones":
-        sources = [row for row in sources if dates[0] <= str(row.get("event_date") or "")[:10] <= dates[1]]
-        names = {row.name for row in sources}
-        records = [record for record in records if record["name"] in names]
+    records, sources, _parents, progress, collections = _load_window(transaction_type, bool(cint(include_drafts)),
+                                                                    scope, year, dates, cutoff, detail=True)
     if reconciled_by:
         records, sources = filter_user(transaction_type, records, sources, collections, str(reconciled_by).strip())
     states = {row["name"]: row["state"] for row in records}
@@ -470,7 +495,7 @@ def get_month_detail(year, month, employer, transaction_type="Aplicaciones", inc
                                   row.get("parent") or "", cint(row.get("idx")), row.name))
     count = len(selected)
     start = max(cint(start), 0)
-    history = reconciliation_trace.histories(transaction_type, selected[start:start + 100], collections)
+    history = reconciliation_trace.histories(transaction_type, selected[start:start + 100], collections) if cint(include_history) else {}
     amount_fields = (["original_usd", "adjustment_usd", "net_usd", "assigned_usd", "rounding_usd", "complementary_usd", "pending_usd"]
                      if transaction_type == "Aplicaciones" else ["original_usd", "resolved_usd", "pending_usd"]
                      if transaction_type in complementary_transactions.KINDS else ["original_usd", "assigned_usd", "surplus_usd", "pending_usd"])

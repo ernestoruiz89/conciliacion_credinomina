@@ -11,8 +11,10 @@ def ensure_core_removal_role():
 def after_install():
     from credinomina_reconciliation.complementary_subcategories import seed_subcategories
     from credinomina_reconciliation.difference_reasons import seed_reasons
+    from credinomina_reconciliation.patches.v1_0.index_company_transaction_applications import execute as index_applications
     from credinomina_reconciliation.patches.v1_0.index_period_closure_links import execute
     execute()
+    index_applications()
     from credinomina_reconciliation.application_adjustment_indexes import ensure_indexes
     ensure_indexes()
     seed_subcategories()

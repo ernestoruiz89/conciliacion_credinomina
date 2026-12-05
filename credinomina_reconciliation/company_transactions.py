@@ -16,13 +16,14 @@ def application_progress(row, parent, collections=None, *, collection_usage=None
     confirmed adjustments as the import's client summary; never guess how a
     partially paid shared collection was split among individual applications.
     """
-    from credinomina_reconciliation.accounting_client_summary import build_summary
+    from credinomina_reconciliation.accounting_client_summary import build_summary, balance_after_assignment, historical_amounts
     from credinomina_reconciliation.reconciliation import converted_amount
 
-    original = converted_amount({**row, "application_adjustment_usd": 0}, "USD")
+    raw_adjustment = row.get("application_adjustment_usd")
+    original = converted_amount({**row, "application_adjustment_usd": 0} if raw_adjustment else row, "USD")
     eligible = (parent.get("status") in IMPORTED and row.get("event_type") == "Aplicacion"
                 and bool(row.get("effective")) and row.get("match_status") != "Ignorado")
-    adjustment = money(row.get("application_adjustment_usd")) if eligible else money(0)
+    adjustment = money(raw_adjustment) if eligible else money(0)
     result = {"original_usd": original, "adjustment_usd": money_float(adjustment),
               "net_usd": original, "assigned_usd": 0.0, "rounding_usd": 0.0,
               "pending_usd": original, "state": "Pendiente", "observations": [],
@@ -35,13 +36,21 @@ def application_progress(row, parent, collections=None, *, collection_usage=None
         return result
 
     try:
-        summaries = build_summary({**parent, "rows": [row]}, collections or {}, collection_usage=collection_usage)
+        historical = (row.get("historical_period") or parent.get("historical_period")
+                      or parent.get("historical_backfill") or row.get("processing_route") == "Historica")
+        if historical and original is not None:
+            net = converted_amount(row, "USD") if adjustment else original
+            assigned, rounding, _credit = historical_amounts(row, parent)
+            pending, issue = balance_after_assignment(net, assigned, rounding)
+            amounts = dict(applied_usd=net, assigned_usd=money_float(assigned), rounding_usd=money_float(rounding),
+                           balance_usd=money_float(pending), observations=[issue] if issue else [])
+        else:
+            amounts = build_summary({**parent, "rows": [row]}, collections or {}, collection_usage=collection_usage)[0]
     except (ValueError, TypeError):
         result.update(net_usd=converted_amount(row, "USD"), assigned_usd=None,
                       rounding_usd=None, pending_usd=None, state="Revisar distribución",
                       covered_usd=None, observations=["Detalle de distribución inválido; revise los vínculos de la aplicación."])
         return result
-    amounts = summaries[0]
     if amounts["applied_usd"] is not None and amounts["assigned_usd"] is None:
         attributable = _fully_attributable_collection_amounts(row, amounts["applied_usd"], collections or {}, collection_usage)
         if attributable is not None:
@@ -112,9 +121,12 @@ def _fully_attributable_collection_amounts(row, net, collections, usage):
             "balance_usd": money_float(max(money(net) + rounding - assigned, 0))}
 
 
-def application_progress_index(sources, imports, collections):
+def application_progress_index(sources, imports, collections, *, selected_sources=None):
+    """Check shared annual claims even when only a subset of rows is displayed."""
     from credinomina_reconciliation.accounting_client_summary import collection_links
     from credinomina_reconciliation.reconciliation import converted_amount
+    if selected_sources is not None and not selected_sources:
+        return {}
     usage = defaultdict(lambda: money(0))
     operative_rows = set()
     for row in sources:
@@ -132,7 +144,7 @@ def application_progress_index(sources, imports, collections):
     overlinked = {claim for claim, amount in usage.items()
                   if claim in collections and amount > money(collections[claim].get("applied_usd"))}
     result = {}
-    for row in sources:
+    for row in sources if selected_sources is None else selected_sources:
         current = application_progress(row, imports[row["parent"]], collections, collection_usage=usage)
         if overlinked and row["name"] in operative_rows:
             try:
@@ -168,7 +180,6 @@ def deposit_state(row):
 def application_month_amounts(sources, imports, collections, progress=None):
     """Reuse audited cash attribution; never split shared cash across months by guesswork."""
     from credinomina_reconciliation.accounting_client_summary import build_summary
-    from credinomina_reconciliation.reconciliation import converted_amount
 
     if progress is None:
         progress = application_progress_index(sources, imports, collections)
@@ -185,35 +196,38 @@ def application_month_amounts(sources, imports, collections, progress=None):
         row_progress = []
         for source in rows:
             parent = imports[source["parent"]]
-            original = converted_amount({**source, "application_adjustment_usd": 0}, "USD")
-            if original is None or money(original) < 0:
+            item = progress[source["name"]]
+            if item["original_usd"] is None or item["original_usd"] < 0:
                 known = False
                 continue
             eligible = parent.get("status") in IMPORTED and source.get("effective") and source.get("match_status") != "Ignorado"
-            # Positive confirmed adjustments cancel debt; negative ones increase it.
-            amount = money(original) + max(-money(source.get("application_adjustment_usd")), 0) if eligible else money(original)
-            total += amount
+            total += item["total_usd"]
             if eligible:
-                eligible_total += amount
-                historical = source.get("historical_period") or parent.get("historical_period")
-                eligible_rows.append({**source, "historical_period": historical,
-                    "processing_route": source.get("processing_route") or ("Historica" if historical or parent.get("historical_backfill") else "Operativa")})
-                row_progress.append(progress[source["name"]])
+                eligible_total += item["total_usd"]
+                eligible_rows.append(source)
+                row_progress.append(item)
         if all(item["covered_usd"] is not None for item in row_progress):
             covered = sum_money(item["covered_usd"] for item in row_progress)
-        else:
+        elif known:
             # Individual cash may be unknown while the complete same-month
             # collection remains attributable. Keep that audited aggregate;
             # an inconsistent amount must never use this fallback.
+            if any(item.get("distribution_inconsistent") or item["adjustment_usd"] > item["original_usd"]
+                   or (item["assigned_usd"] is not None and item["assigned_usd"] < 0) for item in row_progress):
+                result[key] = {"total_usd": None, "covered_usd": None}
+                continue
             try:
-                summaries = build_summary({"rows": eligible_rows}, collections)
+                scoped_rows = []
+                for source in eligible_rows:
+                    parent = imports[source["parent"]]
+                    historical = source.get("historical_period") or parent.get("historical_period")
+                    scoped_rows.append({**source, "historical_period": historical, "processing_route": source.get("processing_route")
+                                        or ("Historica" if historical or parent.get("historical_backfill") else "Operativa")})
+                summaries = build_summary({"rows": scoped_rows}, collections)
             except (ValueError, TypeError):
                 known = False
                 summaries = []
-            invalid_amount = any(item.get("distribution_inconsistent") or item["original_usd"] is None or money(item["original_usd"]) < 0
-                or money(item["adjustment_usd"]) > money(item["original_usd"])
-                or (item["assigned_usd"] is not None and money(item["assigned_usd"]) < 0) for item in row_progress)
-            if invalid_amount or any(item["balance_usd"] is None or item["observations"] for item in summaries):
+            if any(item["balance_usd"] is None or item["observations"] for item in summaries):
                 known = False
             else:
                 covered = max(eligible_total - sum_money(item["balance_usd"] for item in summaries), 0)

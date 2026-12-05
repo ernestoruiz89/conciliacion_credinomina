@@ -84,7 +84,7 @@ frappe.query_reports["Transacciones por Empresa"] = {
             try {
                 const response = await frappe.call({
                     method: "credinomina_reconciliation.conciliacion_credinomina.report.transacciones_por_empresa.transacciones_por_empresa.get_month_detail",
-                    args: {...args, ...activeFilters, start},
+                    args: {...args, ...activeFilters, start, include_history: 0},
                 });
                 if (closed || request !== sequence) return;
                 const data = response.message;
