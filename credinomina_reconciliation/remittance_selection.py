@@ -156,6 +156,7 @@ def get_pending_targets(remittance_name, targets=None, detail_row_name=None, sel
     allowed = sorted(allowed_employers(doc.employer))
     detail_row = None
     detail_client = None
+    detail_identity_evidence = None
     client_catalog = None
     manual_override = False
     if detail_row_name:
@@ -187,9 +188,9 @@ def get_pending_targets(remittance_name, targets=None, detail_row_name=None, sel
                     # Match the customer independently of a credit number that may
                     # need correction on the deposit detail itself.
                     row_identity.pop("loan_number", None)
-                loan_clients = load_detail_loan_clients([row_identity], client_catalog, allowed)
+                detail_identity_evidence = load_detail_loan_clients([row_identity], client_catalog, allowed)
                 detail_client, reason = choose_detail_client(
-                    row_identity, client_catalog, doc.employer, allowed, loan_clients,
+                    row_identity, client_catalog, doc.employer, allowed, detail_identity_evidence,
                 )
             has_identity = any(row_identity.get(field) for field in (
                 "client_number", "national_id", "employee_number", "client_name", "loan_number",
@@ -343,12 +344,15 @@ def get_pending_targets(remittance_name, targets=None, detail_row_name=None, sel
                     # against portfolio/application evidence, not today's registry.
                     resolved = detail_client
                 else:
+                    evidence = candidate_loan_clients
                     if any(candidate_identity.get(field) for field in identity_fields):
                         # Identifiers and registered aliases identify the person;
-                        # the credit can be corrected independently.
+                        # keep the historical company evidence proved for the
+                        # detail client even when the application has no link.
                         candidate_identity.pop("loan_number", None)
+                        evidence = detail_identity_evidence
                     resolved, _reason = choose_detail_client(
-                        candidate_identity, client_catalog, doc.employer, allowed, candidate_loan_clients,
+                        candidate_identity, client_catalog, doc.employer, allowed, evidence,
                     )
                 if not resolved or resolved["name"] != detail_client["name"]:
                     continue

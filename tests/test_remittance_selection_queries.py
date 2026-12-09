@@ -1,7 +1,10 @@
 import unittest
+from collections import defaultdict
 from unittest.mock import Mock, patch
 
 import frappe
+from credinomina_reconciliation.client_identity import ClientIdentityIndex
+from credinomina_reconciliation.deposit_identity import DetailIdentityEvidence
 from credinomina_reconciliation.remittance_selection import _historical_sources, get_pending_targets
 
 
@@ -11,6 +14,44 @@ class Record(frappe._dict):
 
 
 class PendingTargetQueryTests(unittest.TestCase):
+    def test_row_picker_uses_same_historical_membership_for_unlinked_applications(self):
+        client = dict(name="5161", client_number="5161", client_name="Julio Flores", employer="CURRENT")
+        historical_client = dict(client, employer="FORMER")
+        evidence = DetailIdentityEvidence()
+        evidence.current_index = ClientIdentityIndex([client])
+        evidence.historical_index = ClientIdentityIndex([historical_client])
+        deposit = Record(name="DEP", employer="FORMER", docstatus=1, amount_usd=50,
+                         targets=[], allocation_detail="[]")
+        deposit.detail_rows = [Record(name="DETAIL", employer="FORMER", client="5161", client_number="5161",
+                                      client_name="Julio Flores", loan_number="108516-1", amount_usd=47.06,
+                                      matched_targets="[]")]
+        deposit.check_permission = lambda *_: None
+        deposit._assert_open_related_periods = lambda: None
+        period = Record(name="PERIOD", employer="FORMER", status="Parcial", collection_rows=[],
+                        reconciliation_mode="Historica", payroll_month="2025-04-01")
+        period.has_permission = lambda *_: True
+        same_client = Record(name="APP", historical_period=period.name, event_type="Aplicacion", effective=1,
+                             currency="USD", match_status="Conciliado", amount=100, client_number="5161",
+                             client_name="Julio Flores", loan_number="108516-1")
+        conflicting = Record(same_client, name="OTHER-APP", client_number="9999")
+        accounting_import = Record(rows=[same_client, conflicting])
+        with patch.object(frappe, "get_doc", side_effect=[deposit, Mock(), period]), \
+             patch.object(frappe, "get_list", return_value=[period]), \
+             patch.object(frappe, "get_all", return_value=[]), \
+             patch("credinomina_reconciliation.deposit_accounting_sources.assert_usable_cash"), \
+             patch("credinomina_reconciliation.remittance_selection.allowed_employers", return_value={"FORMER"}), \
+             patch("credinomina_reconciliation.remittance_selection.reconciliation_companies", return_value=["FORMER"]), \
+             patch("credinomina_reconciliation.remittance_selection._historical_sources", return_value=[accounting_import]), \
+             patch("credinomina_reconciliation.client_registry.load_client_index", return_value=[client]), \
+             patch("credinomina_reconciliation.deposit_identity.load_detail_loan_clients", return_value=evidence), \
+             patch("credinomina_reconciliation.client_credit.load_credits", return_value=[]), \
+             patch("credinomina_reconciliation.credit_application.funding_totals", return_value=defaultdict(int)):
+            result = get_pending_targets("DEP", detail_row_name="DETAIL")
+
+        self.assertEqual(result["detail_client"]["employer"], "FORMER")
+        self.assertEqual([row["historical_application"] for row in result["rows"]], ["APP"])
+        self.assertEqual(result["rows"][0]["pending_cents"], 10000)
+
     def test_explicit_client_override_lists_same_company_complements_without_client_record(self):
         detail = Record(name="ROW", employer="EMP", client_name="JENIFER", client_number="",
                         amount_usd=25.94, pending_usd=25.94, manual_client_override=1,
