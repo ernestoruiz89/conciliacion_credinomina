@@ -48,7 +48,7 @@ class Dialog {
     show() {}
 }
 const context = {
-    __: value => value,
+    __: (value, args = []) => value.replace(/\{(\d+)\}/g, (_, index) => args[index] ?? ""),
     frappe: { ui: { form: { on() {} }, Dialog }, utils: { escape_html: value => value } },
 };
 vm.createContext(context);
@@ -135,6 +135,13 @@ await Promise.resolve();
 assert.equal(expanded.dialog.get_value("use_detail_periods"), 0);
 expanded.dialog.set_value("use_detail_periods", 1);
 assert.deepEqual(Array.from(expanded.filtered, row => row.id), ["H:A", "C:A"]);
+
+const employers = new Picker({doc: {}}, {...data, detail_client: {current_employer: "Empresa A"}});
+const employerTable = employers.dialog.fields_dict.items.$wrapper.content;
+assert.equal((employerTable.match(/class="small text-danger"/g) || []).length, 2);
+assert.match(employerTable, /<td>Empresa B<div class="small text-danger">Empresa distinta a la ficha actual del cliente \(Empresa A\)\.<\/div><\/td>/);
+assert.match(employerTable, /<td>Empresa A<\/td>/);
+assert.doesNotMatch(empty.dialog.fields_dict.items.$wrapper.content, /Empresa distinta a la ficha/);
 console.log("OK: detail-period checkbox, defaults, multiple companies and kinds, intersecting filters, selection and empty table.");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

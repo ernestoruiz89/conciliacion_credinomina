@@ -35,7 +35,9 @@ class PendingTargetQueryTests(unittest.TestCase):
                              client_name="Julio Flores", loan_number="108516-1")
         conflicting = Record(same_client, name="OTHER-APP", client_number="9999")
         accounting_import = Record(rows=[same_client, conflicting])
-        with patch.object(frappe, "get_doc", side_effect=[deposit, Mock(), period]), \
+        client_document = Record(client)
+        client_document.check_permission = Mock()
+        with patch.object(frappe, "get_doc", side_effect=[deposit, client_document, period]), \
              patch.object(frappe, "get_list", return_value=[period]), \
              patch.object(frappe, "get_all", return_value=[]), \
              patch("credinomina_reconciliation.deposit_accounting_sources.assert_usable_cash"), \
@@ -49,6 +51,8 @@ class PendingTargetQueryTests(unittest.TestCase):
             result = get_pending_targets("DEP", detail_row_name="DETAIL")
 
         self.assertEqual(result["detail_client"]["employer"], "FORMER")
+        self.assertEqual(result["detail_client"]["current_employer"], "CURRENT")
+        client_document.check_permission.assert_called_once_with("read")
         self.assertEqual([row["historical_application"] for row in result["rows"]], ["APP"])
         self.assertEqual(result["rows"][0]["pending_cents"], 10000)
 
@@ -84,6 +88,12 @@ class PendingTargetQueryTests(unittest.TestCase):
              patch("credinomina_reconciliation.credit_application.funding_totals", return_value={}), \
              patch("credinomina_reconciliation.client_registry.load_client_index") as client_index:
             result = get_pending_targets("DEP", detail_row_name="ROW")
+            self.assertEqual(result["detail_client"]["current_employer"], "")
+            detail.client = "5161"
+            with patch.object(frappe.db, "get_value", return_value="OTHER") as get_value:
+                known_client = get_pending_targets("DEP", detail_row_name="ROW")
+                self.assertEqual(known_client["detail_client"]["current_employer"], "OTHER")
+                get_value.assert_called_once_with("CN Client", "5161", "employer")
             client_index.assert_not_called()
             detail.manual_client_override = 0
             client_index.return_value = []

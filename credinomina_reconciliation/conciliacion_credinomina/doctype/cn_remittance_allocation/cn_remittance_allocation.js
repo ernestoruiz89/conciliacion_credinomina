@@ -2214,19 +2214,23 @@ class RemittanceTargetPicker {
         this.filtered = filtered;
         this.page = Math.max(0, Math.min(this.page, pages - 1));
         this.visible = filtered.slice(this.page * this.pageSize, (this.page + 1) * this.pageSize);
+        const currentEmployer = this.data.detail_client?.current_employer;
         const rows = this.visible.map(row => {
             const index = this.data.rows.indexOf(row);
             const selected = this.selected.has(row.id);
             const amount = this.selected.get(row.id);
             const identity = [["Cliente", row.client_number], ["Cédula", row.national_id], ["Empleado", row.employee_number]]
                 .filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`).join(" · ");
+            const employerWarning = currentEmployer && row.employer && row.employer !== currentEmployer
+                ? `<div class="small text-danger">${this.escape(__("Empresa distinta a la ficha actual del cliente ({0}).", [currentEmployer]))}</div>`
+                : "";
             return `<tr class="${selected ? "active" : ""}">
                 <td><input type="checkbox" data-select="${index}" aria-label="Seleccionar ${this.escape(row.client_name || row.loan_number)}"
                     ${selected ? "checked" : ""} ${!selected && this.total() >= this.available_cents ? "disabled" : ""}></td>
                 <td><strong>${this.escape(row.client_name || "Sin nombre informado")}</strong>
                     <div class="small text-muted">${this.escape(identity)}</div>
                     <div>${row.loan_number ? `Crédito: ${this.escape(row.loan_number)}` : ""}</div></td>
-                <td>${this.escape(row.employer)}</td>
+                <td>${this.escape(row.employer)}${employerWarning}</td>
                 <td>${this.escape(row.kind)}<div class="small text-muted">${this.escape(row.period_label)}</div>
                     <div class="small">${this.escape(row.reference)}</div></td>
                 <td class="text-right text-nowrap">${row.applied_cents == null ? '<span title="No corresponde a una aplicación en el core">—</span>' : this.currency(row.applied_cents)}</td>

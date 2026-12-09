@@ -156,6 +156,7 @@ def get_pending_targets(remittance_name, targets=None, detail_row_name=None, sel
     allowed = sorted(allowed_employers(doc.employer))
     detail_row = None
     detail_client = None
+    current_client_employer = ""
     detail_identity_evidence = None
     client_catalog = None
     manual_override = False
@@ -168,6 +169,9 @@ def get_pending_targets(remittance_name, targets=None, detail_row_name=None, sel
             detail_client = {"name": "", "client_name": detail_row.get("client_name") or "",
                              "client_number": detail_row.get("client_number") or "",
                              "employer": detail_row.get("employer") or doc.employer}
+            linked_client_name = detail_row.get("client")
+            if linked_client_name and frappe.has_permission("CN Client", "read", doc=linked_client_name):
+                current_client_employer = frappe.db.get_value("CN Client", linked_client_name, "employer") or ""
         else:
             from credinomina_reconciliation.client_registry import load_client_index
             from credinomina_reconciliation.deposit_identity import load_detail_loan_clients
@@ -203,7 +207,9 @@ def get_pending_targets(remittance_name, targets=None, detail_row_name=None, sel
             detail_client = detail_client or linked_client
             if not detail_client:
                 frappe.throw(_("No se pudo identificar de forma única al cliente de esta fila: {0}.").format(reason))
-            frappe.get_doc("CN Client", detail_client["name"]).check_permission("read")
+            client_document = frappe.get_doc("CN Client", detail_client["name"])
+            client_document.check_permission("read")
+            current_client_employer = client_document.get("employer") or ""
     periods = [frappe.get_doc("CN Reconciliation Period", row.name) for row in frappe.get_list(
         "CN Reconciliation Period", filters={"employer": ["in", allowed]},
         fields=["name"], order_by="payroll_month asc, name asc", limit_page_length=0,
@@ -391,6 +397,7 @@ def get_pending_targets(remittance_name, targets=None, detail_row_name=None, sel
             "client_number": detail_client.get("client_number") or detail_row.client_number,
             "employee_number": detail_client.get("employee_number") or detail_row.employee_number,
             "employer": detail_client.get("employer") or detail_row.employer,
+            "current_employer": current_client_employer,
         }
         result["manual_client_override"] = manual_override
     return result
