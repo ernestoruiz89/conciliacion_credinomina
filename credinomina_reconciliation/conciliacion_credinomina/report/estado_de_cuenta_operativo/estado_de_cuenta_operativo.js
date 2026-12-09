@@ -165,15 +165,25 @@ function showOperationalClientSearch(report, displayFilters) {
                 const previous = report._no_refresh;
                 report._no_refresh = true;
                 try {
+                    if (report.prepared_report_name) {
+                        report.primary_action_map?.Edit?.click();
+                        report.prepared_report_name = null;
+                    }
                     for (const [field, value] of Object.entries(filters)) {
                         await report.get_filter(field).set_value(value);
                     }
                 } finally {
                     report._no_refresh = previous;
                 }
+                const reportName = report.report_name;
                 displayFilters();
                 dialog.hide();
-                await report.refresh();
+                await report.refresh(true);
+                if (report.report_name === reportName && Number(report.report_doc?.prepared_report)
+                    && !report.ignore_prepared_report
+                    && Object.entries(filters).every(([field, value]) => (report.get_filter_value(field) || "") === value)) {
+                    report.show_warning_or_generate_report();
+                }
             } catch (error) {
                 if (!closed) frappe.msgprint(__("No se pudo aplicar el filtro del cliente. Vuelva a intentar."));
             } finally {

@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm");
-const buttons = {}, requests = [], messages = [], refreshes = [];
+const buttons = {}, requests = [], messages = [], refreshes = [], rebuilds = [];
 let dialog;
 const context = vm.createContext({__: text => text, frappe: {
     query_reports: {}, msgprint: message => messages.push(message),
@@ -25,6 +25,8 @@ const values = Object.fromEntries(settings.filters.map(field => [field.fieldname
 Object.assign(values, {employer: "EMP", client_number: "OLD", national_id: "OLD-ID", loan_number: "OLD-LOAN", from_month: "2026-09-01"});
 const shown = {};
 const report = {
+    report_name: "Estado de Cuenta Operativo",
+    report_doc: {prepared_report: 0},
     _no_refresh: false,
     get_filter_value: name => values[name],
     get_filter(name) {
@@ -35,7 +37,10 @@ const report = {
                 if (changed && !report._no_refresh) await report.refresh();
             }};
     },
-    async refresh() { refreshes.push({...values}); },
+    async refresh() { refreshes.push({...values, prepared_report_name: this.prepared_report_name}); },
+    show_warning_or_generate_report() {
+        rebuilds.push({...values, refreshCount: refreshes.length});
+    },
     page: {add_inner_button(label, action) {buttons[label] = action; return {text() {}};}},
 };
 settings.onload(report);
@@ -99,5 +104,48 @@ const choose = name => {dialog.values.client = name;};
         assert.equal(dialog.disabled, false);
     }
     assert.equal(messages.length, 1);
-    console.log("OK: client search, company scope, atomic filters, refresh, permissions and stale responses.");
+    assert.equal(rebuilds.length, 0);
+
+    report.report_doc.prepared_report = 1;
+    report.prepared_report_name = "OLD-PREPARED-REPORT";
+    let edits = 0;
+    report.primary_action_map = {Edit: {click() {
+        assert.equal(report._no_refresh, true);
+        assert.equal(values.client_number, "0007");
+        edits++;
+        report.prepared_report_name = null;
+    }}};
+    values.cutoff_date = "2026-09-30";
+    buttons["Buscar cliente"]();
+    choose("NEW-CLIENT");
+    const prepared = select();
+    requests.at(-1).resolve({message: {client_number: "0008", employer: "EMP"}});
+    await prepared;
+    assert.equal(edits, 1);
+    assert.equal(refreshes.length, 3);
+    assert.equal(refreshes.at(-1).prepared_report_name, null);
+    assert.equal(rebuilds.length, 1);
+    assert.equal(rebuilds[0].refreshCount, 3);
+    assert.equal(rebuilds[0].client_number, "0008");
+    assert.equal(rebuilds[0].employer, "EMP");
+    assert.equal(rebuilds[0].cutoff_date, "2026-09-30");
+    assert.equal(rebuilds[0].from_month, "2026-09-01");
+
+    buttons["Buscar cliente"]();
+    choose("NEW-CLIENT");
+    const samePrepared = select();
+    requests.at(-1).resolve({message: {client_number: "0008", employer: "EMP"}});
+    await samePrepared;
+    assert.equal(rebuilds.length, 2, "Selecting the same client can rebuild the prepared report");
+    assert.equal(rebuilds[1].refreshCount, 4);
+
+    report.ignore_prepared_report = true;
+    buttons["Buscar cliente"]();
+    choose("NEW-CLIENT");
+    const ignored = select();
+    requests.at(-1).resolve({message: {client_number: "0008", employer: "EMP"}});
+    await ignored;
+    assert.equal(refreshes.length, 5);
+    assert.equal(rebuilds.length, 2, "Keep immediate execution when prepared reports are bypassed");
+    console.log("OK: client search, atomic filters, prepared report rebuild, permissions and stale responses.");
 })().catch(error => {console.error(error); process.exitCode = 1;});
