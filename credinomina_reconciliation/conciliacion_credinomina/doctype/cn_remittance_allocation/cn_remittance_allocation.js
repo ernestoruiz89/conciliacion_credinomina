@@ -194,7 +194,7 @@ frappe.ui.form.on("CN Remittance Allocation", {
                 "allocated_usd", "credit_coverage_usd", "complementary_coverage_usd", "conversion_coverage_usd",
                 "justified_surplus_usd", "unclassified_usd", "result", "unallocated_usd", "allocation_summary_section",
                 "detail_tab", "destinations_tab", "support_file", "detail_file", "detail_periods", "detail_rows", "targets",
-                "download_detail_template"]) {
+                "download_detail_template", "download_detail_rows"]) {
                 frm.toggle_display(field, false);
             }
             return;
@@ -258,6 +258,7 @@ frappe.ui.form.on("CN Remittance Allocation", {
         }
     },
     download_detail_template: downloadRemittanceTemplate,
+    download_detail_rows: downloadRemittanceDetail,
     load_deposit_detail: importRemittanceDetail,
     select_detail_credit: selectRemittanceDetailCredit,
     view_related_pending: showRemittanceHeaderRelatedPending,
@@ -1341,6 +1342,16 @@ function downloadRemittanceTemplate(frm) {
         `/api/method/credinomina_reconciliation.template_download.download_import_template?${params}`,
         "_blank"
     );
+}
+
+function downloadRemittanceDetail(frm) {
+    if (frm.is_new() || !(frm.doc.detail_rows || []).length) return;
+    if (frm.is_dirty()) {
+        frappe.msgprint(__("Guarde los cambios antes de descargar el detalle."));
+        return;
+    }
+    const params = new URLSearchParams({ remittance_name: frm.doc.name });
+    window.open(`/api/method/credinomina_reconciliation.remittance_detail_export.download?${params}`, "_blank");
 }
 
 async function selectRemittanceDetailCredit(frm) {
