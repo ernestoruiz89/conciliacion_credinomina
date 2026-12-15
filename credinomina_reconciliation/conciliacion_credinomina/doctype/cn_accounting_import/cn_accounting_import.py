@@ -1026,7 +1026,7 @@ def _reconcile_sources(employer=None, progress=None, *, preserve_deposits=True, 
         active_periods = {period.name for period in periods}
         complementary_items = [item for item in complementary_items if not item.period or item.period in active_periods]
     complementary_by_target = _allocate_complementary_items(
-        complementary_items, periods
+        complementary_items, periods, scoped=bool(scoped_period or scoped_import)
     )
     if scoped_period or scoped_import:
         from credinomina_reconciliation.accounting_period_scope import related_cash
@@ -1265,10 +1265,11 @@ def _deducted_amount(row, currency):
     return 0
 
 
-def _allocate_complementary_items(items, periods):
+def _allocate_complementary_items(items, periods, *, scoped=False):
     """An optional customer allocation must identify exactly one collection row."""
     from credinomina_reconciliation.provisional_adjustments import explicit_complement_rows
     explicit = explicit_complement_rows(periods)
+    rows_by_employer = {}
     row_ids = {row.name for period in periods for row in period.collection_rows}
     allocations = defaultdict(list)
     for item in items:
@@ -1290,6 +1291,11 @@ def _allocate_complementary_items(items, periods):
             )
         ]
         if len(candidates) == 1:
+            if scoped and not item.get("period"):
+                # Selecting one period must not make a recurring loan unique.
+                from credinomina_reconciliation.accounting_period_scope import complementary_period
+                if complementary_period(item, rows_by_employer=rows_by_employer) != candidates[0].parent:
+                    continue
             allocations[(candidates[0].name, clean_text(item.reference))].append(item)
     return allocations
 

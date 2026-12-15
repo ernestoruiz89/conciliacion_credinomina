@@ -186,11 +186,40 @@ class ScopedReconciliationTests(unittest.TestCase):
         for invalid in (None, '', 'invalid', '{}', 'null'):
             self.assertEqual(engine._historical_detail_json([], invalid), '[]')
 
-    def test_deposit_passes_its_company_to_engine_never_global(self):
-        doc = Record(employer="A")
-        with patch.object(engine, "_reconcile_sources", return_value={}) as run:
+    def test_cancel_rebuilds_only_saved_distributions_including_paid_company(self):
+        previous = Record(name="DEP", detail_periods=[Record(period="SELECTED")],
+            targets=[Record(period="PLANNED")], allocation_detail=json.dumps([
+                dict(periodo="P1", importe_usd=10), dict(periodo="P1", importe_usd=5),
+                dict(aplicacion_id="APP", importe_usd=8), dict(partida="X", importe_usd=7)]))
+        doc = Record(employer="A", allocation_detail="[]", get_doc_before_save=lambda: previous)
+        def lookup(doctype, **kwargs):
+            if doctype == "CN Source Row":
+                return [Record(historical_period="P2")]
+            if doctype == "CN Complementary Item":
+                return [Record(period="P3")]
+            self.assertEqual(doctype, "CN Reconciliation Period")
+            self.assertEqual(kwargs["filters"]["name"], ["in", ["P1", "P2", "P3"]])
+            return [Record(name="P1", employer="A"), Record(name="P2", employer="B"),
+                    Record(name="P3", employer="B", status=status)]
+        with patch.object(remittance.frappe, "has_permission", return_value=True), \
+             patch("credinomina_reconciliation.deposit_reconciliation.lock_cash_pool"), \
+             patch("credinomina_reconciliation.paying_employers.reconciliation_companies", return_value=["A", "B"]), \
+             patch.object(remittance.frappe, "get_all", side_effect=lookup), \
+             patch.object(remittance.frappe, "throw", side_effect=ValueError), \
+             patch.object(engine, "_reconcile_sources") as run:
+            status = "Cerrado"
+            with self.assertRaises(ValueError):
+                remittance.CNRemittanceAllocation._reconcile(doc)
+            run.assert_not_called()
+            status = "Pendiente"
             remittance.CNRemittanceAllocation._reconcile(doc)
-        run.assert_called_once_with("A", progress=None)
+            self.assertEqual([(call.args[0], call.kwargs["period_name"]) for call in run.call_args_list],
+                             [("A", "P1"), ("B", "P2"), ("B", "P3")])
+            self.assertTrue(all(call.kwargs["preserve_deposits"] for call in run.call_args_list))
+            run.reset_mock()
+            previous.allocation_detail = "[]"
+            remittance.CNRemittanceAllocation._reconcile(doc)
+            run.assert_not_called()
 
     def test_missing_deposit_company_cannot_fall_back_to_global(self):
         with patch.object(engine, "_reconcile_sources") as run, patch.object(remittance.frappe, "throw", side_effect=ValueError):

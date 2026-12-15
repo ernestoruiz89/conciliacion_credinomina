@@ -8,21 +8,22 @@ from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_accounting_i
 
 
 class EmployerAliasSaveTests(unittest.TestCase):
-    def test_alias_only_save_does_not_query_imports_or_reconcile(self):
-        previous = frappe._dict(rounding_tolerance_usd=0.01, employer_code="A", aliases=[])
-        document = frappe._dict(name="A", rounding_tolerance_usd=0.01, employer_code="A",
-            aliases=[frappe._dict(alias_name="Nombre nuevo")], get_doc_before_save=lambda: previous)
-        with patch.object(api.frappe, "db", Mock()) as db, patch.object(accounting, "_reconcile_sources") as reconcile:
-            api.CNEmployer.on_update(document)
-        db.exists.assert_not_called()
-        reconcile.assert_not_called()
-
-    def test_retired_tolerance_setting_cannot_recalculate_existing_accounting(self):
-        document = frappe._dict(name="A", rounding_tolerance_usd=0.02, employer_code="A",
-            get_doc_before_save=lambda: frappe._dict(rounding_tolerance_usd=0.01, employer_code="A"))
-        with patch.object(api.frappe, "db", Mock(exists=Mock(return_value=True))), patch.object(accounting, "_reconcile_sources") as reconcile:
-            api.CNEmployer.on_update(document)
-        reconcile.assert_not_called()
+    def test_metadata_changes_do_not_query_imports_or_reconcile(self):
+        previous = frappe._dict(name="A", employer_name="A", rounding_tolerance_usd=0.01, employer_code="A", aliases=[])
+        for change in (dict(employer_code="NEW"), dict(rounding_tolerance_usd=0.02),
+                       dict(aliases=[frappe._dict(alias_name="Nombre nuevo")])):
+            document = frappe._dict({**previous, **change}, get_doc_before_save=lambda: previous)
+            with self.subTest(change=change), patch.object(api.frappe, "db", Mock()) as db, \
+                 patch("credinomina_reconciliation.deposit_reconciliation.lock_cash_pool"), \
+                 patch("credinomina_reconciliation.paying_employers.validate_paying_for"), \
+                 patch.object(accounting, "_reconcile_sources") as reconcile:
+                db.sql.return_value = [[10]]
+                api.CNEmployer.validate(document)
+                if hasattr(api.CNEmployer, "on_update"):
+                    api.CNEmployer.on_update(document)
+                db.exists.assert_not_called()
+                reconcile.assert_not_called()
+                self.assertEqual(document.name, previous.name)
 
     def document(self, aliases=()):
         document = Mock(employer_name="Empresa A",

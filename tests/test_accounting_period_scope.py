@@ -8,6 +8,39 @@ from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_accounting_i
 
 
 class AccountingPeriodScopeTests(unittest.TestCase):
+    def test_scoped_run_does_not_make_a_recurring_loan_unique(self):
+        row = frappe._dict(parent="P", name="R", loan_number="12-1", client="7")
+        period = frappe._dict(name="P", employer="E", collection_rows=[
+            frappe._dict(row, as_dict=lambda: dict(row))])
+        item = frappe._dict(name="X", employer="E", loan_number="12-1", client_number="7", reference="F")
+        for other_client, expected in (("7", False), ("8", True)):
+            with self.subTest(other_client=other_client), patch.object(frappe, "get_all", side_effect=[
+                ["P", "OLD"], [row, frappe._dict(row, parent="OLD", client=other_client)]
+            ]):
+                mapping = api._allocate_complementary_items([item], [period], scoped=True)
+                self.assertEqual(bool(mapping), expected)
+
+    def test_confirm_complement_uses_explicit_or_unique_period_only(self):
+        from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_complementary_item.cn_complementary_item import CNComplementaryItem
+        item = frappe._dict(employer="E", period="P", loan_number="0012-1", client_number="7")
+        row = frappe._dict(parent="P", loan_number="12-1", client="7")
+        with patch.object(api, "_reconcile_sources") as reconcile, patch.object(frappe, "get_all") as query:
+            CNComplementaryItem._reconcile(item)
+            query.assert_not_called()
+            reconcile.assert_called_once_with("E", period_name="P", preserve_deposits=True)
+            reconcile.reset_mock()
+            item.period = ""
+            query.side_effect = [["P", "OLD"], [row, frappe._dict(row, parent="OLD", client="8")]]
+            CNComplementaryItem._reconcile(item)
+            reconcile.assert_called_once_with("E", period_name="P", preserve_deposits=True)
+            reconcile.reset_mock()
+            for rows in ([], [row, frappe._dict(row, parent="OLD")], [row, row]):
+                query.side_effect = [["P", "OLD"], rows]
+                CNComplementaryItem._reconcile(item)
+            item.generic_distribution = 1
+            CNComplementaryItem._reconcile(item)
+            reconcile.assert_not_called()
+
     def test_action_requires_default_period_and_preserves_cash(self):
         for period in (None, "P"):
             document = frappe._dict(employer="E", historical_period=period, check_permission=Mock())

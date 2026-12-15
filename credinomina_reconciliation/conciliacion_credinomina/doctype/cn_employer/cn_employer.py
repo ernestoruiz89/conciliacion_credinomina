@@ -47,25 +47,6 @@ class CNEmployer(Document):
         frappe.db.set_value(self.doctype, new, "employer_name", new, update_modified=False)
         self.employer_name = new
 
-    def on_update(self):
-        previous = self.get_doc_before_save()
-        # Alias edits only update identification for the next analysis. Do not
-        # scan accounting history or redistribute deposits while saving names.
-        if not previous or (
-            previous.employer_code == self.employer_code
-        ):
-            return
-        if not frappe.db.exists(
-            "CN Accounting Import",
-            {"employer": self.name, "status": ["in", ["Importado", "Importado con excepciones"]]},
-        ):
-            return
-        from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_accounting_import.cn_accounting_import import (
-            _reconcile_sources,
-        )
-
-        _reconcile_sources(self.name)
-
 
 @frappe.whitelist(methods=["POST"])
 def add_employer_alias(employer: str, alias_name: str):

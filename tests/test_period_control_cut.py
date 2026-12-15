@@ -38,7 +38,7 @@ class PeriodControlCutTests(unittest.TestCase):
         with patch.object(period_module.frappe, "get_doc", return_value=period), \
              patch.object(period_module.frappe, "db", db), \
              patch.object(period_module.frappe, "session", SimpleNamespace(user="auditor")), \
-             patch.object(period_module, "_reconcile_if_sources", return_value=None), \
+             patch.object(period_module, "_reconcile_if_sources", return_value=None) as reconcile, \
              patch("credinomina_reconciliation.control_cuts.save_cut", return_value={"cut": "CUT"}) as archive, \
              patch.object(period_module, "_pending_remittance_details_for_period", return_value=["R-1"]), \
              patch.object(period_module, "now_datetime", return_value=datetime(2026, 9, 28, 15, 20)):
@@ -46,6 +46,7 @@ class PeriodControlCutTests(unittest.TestCase):
                 period.name, "Gestionar saldo no deducido con empresa"
             )
 
+        reconcile.assert_called_once_with(period.employer, period_name=period.name)
         self.assertEqual(period.status, "Pendiente")
         self.assertEqual(result["status"], period.status)
         self.assertIn("Diferencia cobranza/aplicación (informativo) US$ 20.00", period.control_cut_summary)

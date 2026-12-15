@@ -4,6 +4,7 @@ from unittest.mock import patch
 import frappe
 
 from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_accounting_import import cn_accounting_import as api
+from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_reconciliation_period.cn_reconciliation_period import record_control_cut
 from credinomina_reconciliation.deposit_reconciliation import reconcile_deposit
 from credinomina_reconciliation.reconciliation_scope import document_state
 
@@ -35,9 +36,8 @@ def run():
                     periods.append(period.insert())
                 imports = []
                 for index, period in enumerate(periods):
-                    # Keep the other operative application on a payroll claim
-                    # so shared cash requires read-only evidence from that period.
-                    assigned = "" if mode == "Operativa" and index == 1 else period.name
+                    # Both halves require an explicit application period.
+                    assigned = period.name
                     imports.append(frappe.get_doc({"doctype": "CN Accounting Import", "employer": employer.name,
                         "historical_period": assigned, "currency": "USD", "status": "Importado",
                         "source_file": f"/private/files/{marker}-{index}.csv",
@@ -71,6 +71,41 @@ def run():
                 assert document_state(periods[1].reload()) == before_period
                 assert document_state(imports[1].reload()) == before_import
                 assert periods[0].reload().applied_usd == periods[0].remitted_usd == 50
+                links = [doc.reload().rows[0].application_allocation_detail for doc in imports]
+                with patch.object(api, "load_scoped_imports", side_effect=AssertionError("Loaded company history")), \
+                     patch.object(api, "_load_open_periods", side_effect=AssertionError("Loaded other periods")), \
+                     patch("credinomina_reconciliation.control_cuts.save_cut", return_value={}):
+                    employer.reload()
+                    employer.employer_code = marker + "-NEW"
+                    employer.save()
+                    frappe.db.savepoint("closed_half")
+                    frappe.db.set_value(periods[1].doctype, periods[1].name, "status", "Cerrado")
+                    frozen = document_state(periods[1].reload())
+                    record_control_cut(periods[0].name, "Revisar el período de prueba.")
+                    if mode == "Operativa":
+                        exception = frappe.get_doc({"doctype": "CN Reconciliation Exception",
+                            "period": periods[0].name, "employer": employer.name,
+                            "collection_row_id": periods[0].collection_rows[0].name,
+                            "exception_type": "Caso manual", "status": "Abierta",
+                            "description": "Revisión de cobranza"}).insert()
+                        exception.description = "Revisión actualizada"
+                        exception.save()
+                    assert document_state(deposit.reload()) == before_deposit
+                    assert document_state(periods[1].reload()) == frozen
+                    assert document_state(imports[1].reload()) == before_import
+                    try:
+                        deposit.cancel()
+                    except frappe.ValidationError as error:
+                        assert "cerrado" in str(error).lower(), error
+                    else:
+                        raise AssertionError("Canceled a deposit paying a closed period")
+                    frappe.db.rollback(save_point="closed_half")
+                    deposit = frappe.get_doc(deposit.doctype, deposit.name)
+                    deposit.cancel()
+                    for index, period in enumerate(periods):
+                        period.reload()
+                        assert period.remitted_usd == 0 and period.pending_usd == 50
+                        assert imports[index].reload().rows[0].application_allocation_detail == links[index]
                 results.append(mode)
             return {"modes": results, "only_default_period": True, "other_imports_and_periods_unchanged": True,
                     "shared_deposit_preserved": True, "no_company_history_load": True, "rolled_back": True}

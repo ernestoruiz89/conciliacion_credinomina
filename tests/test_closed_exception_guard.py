@@ -29,6 +29,23 @@ class FakeException:
 
 
 class ClosedExceptionGuardTests(unittest.TestCase):
+    def test_comment_rebuilds_only_current_and_former_collection_periods(self):
+        from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_accounting_import import cn_accounting_import as engine
+        for old, expected in ((None, ["P2"]), ("P2", ["P2"]), ("P1", ["P1", "P2"])):
+            previous = frappe._dict(period=old, employer="E", collection_row_id="R1") if old else None
+            case = FakeException("P2", previous)
+            case.flags = {}
+            case.employer, case.collection_row_id, case.description = "E", "R2", "Corregida"
+            db = self._closed_db()
+            db.exists = Mock(return_value=True)
+            with self.subTest(old=old), patch.object(frappe, "db", db), patch.object(engine, "_reconcile_sources") as run:
+                case._refresh_period_exception_count = Mock()
+                module.CNReconciliationException.on_update(case)
+                self.assertEqual([call.kwargs["period_name"] for call in run.call_args_list], expected)
+                for call in run.call_args_list:
+                    self.assertEqual(call.args, ("E",))
+                    self.assertTrue(call.kwargs["preserve_deposits"])
+
     def _closed_db(self, closed="PER-CLOSED"):
         return SimpleNamespace(
             get_value=lambda doctype, period, field, **kwargs: (

@@ -725,7 +725,7 @@ def record_control_cut(period_name: str, note: str):
     note = clean_text(note)
     if len(note) < 12:
         frappe.throw(_("Indique el motivo y la siguiente gestión del corte (mínimo 12 caracteres)."))
-    if _reconcile_if_sources(period.employer) is not None:
+    if _reconcile_if_sources(period.employer, period_name=period.name) is not None:
         period.reload()
     if period.status == "Borrador" and not period.collection_rows:
         frappe.throw(_("Cargue la cobranza o las aplicaciones históricas antes del corte."))

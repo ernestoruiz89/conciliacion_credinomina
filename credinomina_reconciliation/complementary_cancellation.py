@@ -35,25 +35,34 @@ def _application_periods(names):
     return result
 
 
-def _deposit_periods(deposits):
+def _deposit_periods(deposits, *, posted_only=False):
+    from credinomina_reconciliation.deposit_reconciliation import stored_entries
     from credinomina_reconciliation.remittance_periods import selected_periods
     periods, applications, items = set(), set(), set()
     for deposit in deposits:
-        periods.update(selected_periods(deposit))
-        for target in deposit.targets:
-            periods.add(target.period)
-            if target.historical_application:
-                applications.add(target.historical_application)
-            if target.complementary_item:
-                items.add(target.complementary_item)
-        for entry in entries(deposit.allocation_detail):
-            periods.add(entry.get("periodo"))
+        if not posted_only:
+            periods.update(selected_periods(deposit))
+            for target in deposit.targets:
+                periods.add(target.period)
+                if target.historical_application:
+                    applications.add(target.historical_application)
+                if target.complementary_item:
+                    items.add(target.complementary_item)
+        for entry in (stored_entries(deposit) if posted_only else entries(deposit.allocation_detail)):
+            periods.add(entry.get("periodo") or entry.get("period"))
             if entry.get("aplicacion_id"):
                 applications.add(entry["aplicacion_id"])
             if entry.get("partida"):
                 items.add(entry["partida"])
     periods.update(_application_periods(applications))
-    if items:
+    if items and posted_only:
+        from credinomina_reconciliation.accounting_period_scope import complementary_period
+        rows_by_employer = {}
+        for item in frappe.get_all("CN Complementary Item", filters={"name": ["in", sorted(items)]},
+                fields=["period", "employer", "reference", "generic_distribution", "loan_number",
+                        "client_number", "legacy_installment_number"], limit_page_length=0):
+            periods.add(complementary_period(item, rows_by_employer=rows_by_employer))
+    elif items:
         periods.update(frappe.get_all("CN Complementary Item", filters={"name": ["in", sorted(items)]},
                                      pluck="period", limit_page_length=0))
     return periods - {None, ""}

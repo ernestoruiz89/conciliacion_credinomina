@@ -38,6 +38,17 @@ class AccountingNamingTests(unittest.TestCase):
         self.assertTrue(naming.matches_accounting_prefix("CONTA-5111-9-2026-1000", "CONTA-5111-9-2026-"))
         self.assertFalse(naming.matches_accounting_prefix("CONTA-5111-10-2026-001", "CONTA-5111-9-2026-"))
 
+    def test_new_employer_code_does_not_rename_existing_import_when_balances_change(self):
+        document = Mock()
+        document.name = "CONTA-OLD-9-2026-001"
+        values = {"employer": "A", "rows": [{"event_date": "2026-09-15"}]}
+        document.get.side_effect = values.get
+        document.get_doc_before_save.return_value = values
+        with patch.object(naming, "accounting_prefix", return_value="CONTA-NEW-9-2026-"), \
+             patch.object(naming.frappe, "rename_doc") as rename:
+            self.assertEqual(naming.rename_accounting_import(document), "CONTA-OLD-9-2026-001")
+            rename.assert_not_called()
+
     def test_rename_updates_in_memory_children_and_route_once(self):
         child = SimpleNamespace(parent="OLD")
         document = Mock(name="document")

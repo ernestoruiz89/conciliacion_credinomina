@@ -199,10 +199,13 @@ class CNReconciliationException(Document):
                 _reconcile_sources,
             )
 
-            from credinomina_reconciliation.paying_employers import reconciliation_companies
-            companies = {self.employer, previous.employer if previous else None} - {None, ""}
-            processed = set()
-            for company in sorted(companies):
-                if company not in processed:
-                    _reconcile_sources(company)
-                    processed.update(reconciliation_companies(company))
+            # A moved or removed note also affects its former collection row.
+            affected = set()
+            for case in (previous, self):
+                if not case or not case.get("collection_row_id"):
+                    continue
+                period = case.period or frappe.db.get_value("CN Collection Row", case.collection_row_id, "parent")
+                if period and case.employer:
+                    affected.add((case.employer, period))
+            for employer, period in sorted(affected):
+                _reconcile_sources(employer, period_name=period, preserve_deposits=True)

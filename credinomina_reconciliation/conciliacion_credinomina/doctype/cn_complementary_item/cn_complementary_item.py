@@ -257,13 +257,15 @@ class CNComplementaryItem(Document):
         guard_tolerance_item(self)
 
     def _reconcile(self):
+        from credinomina_reconciliation.accounting_period_scope import complementary_period
         from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_accounting_import.cn_accounting_import import (
             _reconcile_sources,
         )
 
         if self.employer:
-            # The engine expands only connected payers/shared complementary pools.
-            _reconcile_sources(self.employer)
+            period = complementary_period(self)
+            if period:
+                _reconcile_sources(self.employer, period_name=period, preserve_deposits=True)
 
     def _reconcile_application(self):
         from credinomina_reconciliation.application_adjustments import reconcile_adjustment

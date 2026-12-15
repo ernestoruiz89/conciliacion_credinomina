@@ -50,6 +50,13 @@ def rename_accounting_import(document):
     prefix = accounting_prefix(document.get("employer"), month)
     if not prefix or matches_accounting_prefix(document.name, prefix):
         return document.name
+    # A later code/short-name edit must not rename existing imports when a
+    # reconciliation saves new balances. Keep renames for actual context changes.
+    previous = document.get_doc_before_save()
+    if (previous and not document.name.startswith("CONTA-BORRADOR-")
+            and previous.get("employer") == document.get("employer")
+            and accounting_month(previous.get("rows") or []) == month):
+        return document.name
     old_name = document.name
     new_name = new_accounting_name(prefix)
     renamed = frappe.rename_doc(

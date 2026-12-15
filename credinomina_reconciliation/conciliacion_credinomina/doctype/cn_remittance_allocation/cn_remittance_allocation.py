@@ -496,12 +496,35 @@ class CNRemittanceAllocation(Document):
         return detail_identity(self) != detail_identity(previous)
 
     def _reconcile(self, progress=None):
+        from credinomina_reconciliation.complementary_cancellation import _deposit_periods
+        from credinomina_reconciliation.deposit_reconciliation import lock_cash_pool
+        from credinomina_reconciliation.paying_employers import reconciliation_companies
         from credinomina_reconciliation.conciliacion_credinomina.doctype.cn_accounting_import.cn_accounting_import import (
             _reconcile_sources,
         )
         if not self.employer:
             frappe.throw(_("Indique la empresa del depósito antes de conciliar."))
-        return _reconcile_sources(self.employer, progress=progress)
+        if not frappe.has_permission("CN Accounting Import", "write"):
+            frappe.throw(_("No tiene permiso para conciliar importaciones."), frappe.PermissionError)
+        companies = reconciliation_companies(self.employer)
+        lock_cash_pool(companies)
+        # On cancellation the deposit is already excluded from confirmed cash.
+        # Only its saved distributions need to be removed from period balances.
+        previous = self.get_doc_before_save() or self
+        names = sorted(_deposit_periods([previous], posted_only=True))
+        if not names:
+            return
+        periods = {row.name: row for row in frappe.get_all(
+            "CN Reconciliation Period", filters={"name": ["in", names]},
+            fields=["name", "employer", "status"], limit_page_length=0,
+        )}
+        for name in names:
+            if name not in periods or periods[name].employer not in companies:
+                frappe.throw(_("Revise el período {0} y su empresa antes de cancelar el depósito.").format(name))
+            if periods[name].status == "Cerrado":
+                frappe.throw(_("Reabra el período {0} antes de cancelar el depósito.").format(name))
+        for name in names:
+            _reconcile_sources(periods[name].employer, period_name=name, preserve_deposits=True, progress=progress)
 
 
 @frappe.whitelist(methods=["POST"])
