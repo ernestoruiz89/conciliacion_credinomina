@@ -281,19 +281,21 @@ class PeriodControlCutTests(unittest.TestCase):
             self.assertEqual(period_module._reconcile_if_sources("EMP"), {"cash": 1})
         reconcile.assert_called_once_with("EMP", progress=None, preserve_deposits=True)
 
-    def test_comment_change_reconciles_even_with_only_confirmed_remittance(self):
+    def test_comment_change_reconciles_only_the_edited_period(self):
         previous = SimpleNamespace(employer="EMP", collection_rows=[frappe._dict(
             name="ROW-1", first_exception_comment="Antes", application_comment="",
         )])
         current = SimpleNamespace(
-            employer="EMP", flags=frappe._dict(), collection_rows=[frappe._dict(
-                name="ROW-1", first_exception_comment="Aclarado con empresa",
-                application_comment="",
-            )], get_doc_before_save=lambda: previous,
+            name="EMP-12-2026-01", employer="EMP", flags=frappe._dict(),
+            collection_rows=[frappe._dict(previous.collection_rows[0])],
+            get_doc_before_save=lambda: previous,
         )
-        with patch.object(period_module, "_reconcile_if_sources", return_value={}) as reconcile:
-            period_module.CNReconciliationPeriod.on_update(current)
-        reconcile.assert_called_once_with("EMP")
+        for field in ("first_exception_comment", "application_comment"):
+            with self.subTest(field=field), patch.object(period_module, "_reconcile_if_sources") as reconcile:
+                current.collection_rows[0] = frappe._dict(previous.collection_rows[0])
+                current.collection_rows[0][field] = "Aclarado con empresa"
+                period_module.CNReconciliationPeriod.on_update(current)
+                reconcile.assert_called_once_with("EMP", period_name=current.name)
 
     def test_loaded_operational_period_cannot_change_company_or_month(self):
         previous = SimpleNamespace(

@@ -247,7 +247,7 @@ class CNReconciliationPeriod(Document):
         )
         if not changed:
             return
-        _reconcile_if_sources(self.employer)
+        _reconcile_if_sources(self.employer, period_name=self.name)
 
     def _set_due_date(self):
         if self.reconciliation_mode == "Historica":
