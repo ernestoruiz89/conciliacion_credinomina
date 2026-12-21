@@ -42,11 +42,18 @@ class RemittanceFormLayoutTests(unittest.TestCase):
         self.assertFalse(fields["detail_rows"].get("read_only"))
         self.assertTrue(fields["detail_rows"]["allow_on_submit"])
         child_path = path.parent.parent / "cn_remittance_detail/cn_remittance_detail.json"
-        child_fields = json.loads(child_path.read_text(encoding="utf-8"))["fields"]
+        child = json.loads(child_path.read_text(encoding="utf-8"))
+        child_fields = child["fields"]
         editable = [field["fieldname"] for field in child_fields
                     if not field.get("read_only") and field["fieldtype"] not in
                     ("Section Break", "Column Break", "Tab Break", "Button", "HTML")]
-        self.assertEqual(editable, ["manual_reconciliation_required", "manual_client_override", "employer", "loan_number"])
+        self.assertEqual(editable, ["manual_reconciliation_required", "manual_client_override", "difference_attachment", "employer", "loan_number"])
+        order = child["field_order"]
+        self.assertEqual(order[order.index("create_client_credit") + 1], "difference_attachment")
+        attachment = next(field for field in child_fields if field["fieldname"] == "difference_attachment")
+        self.assertEqual(attachment["fieldtype"], "Attach")
+        self.assertFalse(attachment.get("reqd"))
+        self.assertTrue(attachment["allow_on_submit"])
         self.assertTrue(next(field for field in child_fields if field["fieldname"] == "manual_reconciliation_required")["allow_on_submit"])
         self.assertTrue(next(field for field in child_fields if field["fieldname"] == "manual_client_override")["allow_on_submit"])
         self.assertTrue(next(field for field in child_fields if field["fieldname"] == "loan_number")["allow_on_submit"])

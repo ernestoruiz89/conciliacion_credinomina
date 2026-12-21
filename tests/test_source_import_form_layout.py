@@ -68,6 +68,21 @@ class SourceImportFormLayoutTest(unittest.TestCase):
             self.assertFalse(fields[name].get("hidden"), "keep the list filter picker available")
             self.assertEqual(fields[name]["in_list_view"], 1)
 
+    def test_optional_attachment_follows_row_difference_button(self):
+        source = SOURCE_IMPORT_DOCTYPE.parent.parent / "cn_source_row" / "cn_source_row.json"
+        doctype = json.loads(source.read_text(encoding="utf-8"))
+        order = doctype["field_order"]
+        fields = {field["fieldname"]: field for field in doctype["fields"]}
+        index = order.index("document_difference") + 1
+        self.assertEqual(order[index], "difference_attachment")
+        self.assertEqual(next(name for name in reversed(order[:index])
+                              if fields[name]["fieldtype"] == "Tab Break"), "reconciliation_tab")
+        attachment = fields[order[index]]
+        self.assertEqual(attachment["fieldtype"], "Attach")
+        self.assertFalse(attachment.get("reqd"))
+        self.assertFalse(attachment.get("read_only"))
+        self.assertEqual(attachment["allow_on_submit"], 1)
+
     def test_row_grid_fits_the_two_read_only_usd_columns(self):
         source = SOURCE_IMPORT_DOCTYPE.parent.parent / "cn_source_row" / "cn_source_row.json"
         doctype = json.loads(source.read_text(encoding="utf-8"))
