@@ -17,7 +17,7 @@ from credinomina_reconciliation.employer_naming import attach_employer_aliases, 
 from credinomina_reconciliation.rounding import money_float, sum_money
 from credinomina_reconciliation.file_references import attach_existing_file, readable_file
 from credinomina_reconciliation.parsers import (
-    SourceFileError, apply_accounting_currency_override, clean_text, file_sha256,
+    SourceFileError, accounting_client_name, apply_accounting_currency_override, clean_text, file_sha256,
     parse_accounting_movements, source_key,
 )
 
@@ -452,6 +452,12 @@ def _create_imports(plan, options, progress=None):
             if group["employer"] != UNIDENTIFIED_EMPLOYER and not record.get("_manual_employer") and not record.get("employer_text") and not record.get("portfolio_employer"):
                 record["employer_text"] = group["employer"]
             records.append(record)
+    # Resuming a saved block skips the parser. Repair only the working name
+    # before client lookup, keeping the original description and CSV intact.
+    for row in records + plan.get("complementary", []):
+        row["client_name"] = accounting_client_name(
+            row.get("client_name"), row.get("description") or row.get("source_description") or "", row["source_row"]
+        )
     # The preview already selected the dated cut. Reuse that evidence and build
     # the registry once for the whole batch, without changing its company scope.
     enrich_source_import_clients(records)

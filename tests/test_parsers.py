@@ -336,6 +336,40 @@ class SourceParserTest(unittest.TestCase):
         self.assertEqual("002", rows[1]["accounting_entry"])
         self.assertEqual("7541", rows[1]["receipt"])
 
+    def test_accounting_note_currency_ends_name_without_losing_evidence(self):
+        header = ["CUENTA_CONTABLE", "FECHA_APLICA", "DESCRIPCION", "DEBITO_DEL_MES",
+                  "TMOV", "TDOC", "NOMBRE_CLIENTE"]
+        for marker in ("N.C.USD", "n.c.nio", "N.C.US$", "NCU$", "N. C.C$"):
+            with self.subTest(marker=marker):
+                detail = (
+                    f"ANA MARIA PEREZ LOPEZ {marker} 250.00 CONVENO EMPRESA DE PRUEBA "
+                    "(ANA MARIA PEREZ LOPEZ) NIO 9,156.08 SE APLICA PARCIAL PORQUE TIENE "
+                    "SALDO EN CXC 15.12.26 |1234567|"
+                )
+                self.assertGreater(len(detail), 140)
+                description = f"NOTA AL PRESTAMO 123-1 NO. DOCUM 456 CLIENTE {detail} -Creditos M.E."
+                row = ["1602", "15/12/2026", description, 9156.08, "12", "05"]
+                parsed = parse_source_file(SOURCE_ACCOUNTING, "movimientos.xlsx", workbook_bytes([
+                    header, row, [*row, "NOMBRE DE LA COLUMNA"], [*row, detail],
+                ]))
+                self.assertEqual([r["client_name"] for r in parsed],
+                                 ["ANA MARIA PEREZ LOPEZ", "NOMBRE DE LA COLUMNA", "ANA MARIA PEREZ LOPEZ"])
+                self.assertEqual(parsed[0]["source_description"], description)
+                self.assertEqual(parsed[0]["description"], description)
+                self.assertEqual(parsed[0]["receipt"], "456")
+                self.assertEqual(parsed[0]["reference"], "1234567")
+                self.assertEqual(parsed[0]["amount"], 9156.08)
+                self.assertEqual(len({r["accounting_source_key"] for r in parsed}), 1)
+
+    def test_unrecognized_overlong_accounting_name_reports_original_row(self):
+        content = workbook_bytes([
+            ["CUENTA_CONTABLE", "FECHA_APLICA", "NOMBRE_CLIENTE", "DEBITO_DEL_MES",
+             "TMOV", "TDOC", "CN_FILA_ORIGEN"],
+            ["1602", "15/12/2026", "A" * 141, 100, "12", "05", 87],
+        ])
+        with self.assertRaisesRegex(SourceFileError, "nombre del cliente.*fila 87.*140"):
+            parse_source_file(SOURCE_ACCOUNTING, "movimientos.xlsx", content)
+
     def test_nio_import_currency_converts_to_usd_and_keeps_original_amount(self):
         records = [
             {"event_type": "Aplicacion", "amount": 3660, "currency": "USD"},

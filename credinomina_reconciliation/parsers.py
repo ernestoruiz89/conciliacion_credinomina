@@ -521,12 +521,31 @@ def _extract_employer(description: str, fallback: Any = None) -> str:
     return clean_text(match.group(1) if match else fallback)
 
 
+# The core sometimes joins the credit note marker and currency, e.g. N.C.USD.
+_NOTE_WITH_CURRENCY = r"N\.?\s*C\.?\s*(?:USD|NIO|US?\$|C\$)(?=\s|\d|$)"
+
+
 def _extract_application_client_name(description: str) -> str:
     match = re.search(
-        r"\bCLIENTE\s*[:=]?\s*(.+?)(?:\s+N\.?\s*C\.?(?:\s|$)|\s+CONVENIO\b|\s+PAGO\s+APLICADO\b|\s+-)",
+        rf"\bCLIENTE\s*[:=]?\s*(.+?)\s+(?:{_NOTE_WITH_CURRENCY}|N\.?\s*C\.?(?=\s|$)|CONVENIO\b|PAGO\s+APLICADO\b|-)",
         description, re.IGNORECASE,
     )
     return clean_text(match.group(1)) if match else ""
+
+
+def accounting_client_name(value: Any, description: str, source_row: int) -> str:
+    """Handle both an explicit name and a value extracted by an older saved plan."""
+    name = clean_text(value)
+    if name:
+        name = re.split(rf"\s+{_NOTE_WITH_CURRENCY}", name, maxsplit=1, flags=re.IGNORECASE)[0]
+    else:
+        name = _extract_application_client_name(description)
+    if len(name) > 140:
+        raise SourceFileError(
+            f"El nombre del cliente de la fila {source_row} supera los 140 caracteres. "
+            "Revise las columnas NOMBRE_CLIENTE y DESCRIPCION del archivo original."
+        )
+    return name
 
 
 def _extract_receipt(description: str) -> str:
@@ -615,6 +634,11 @@ def parse_accounting_movements(file_name: str, content: bytes, *, allow_empty: b
                 equivalent_currency = accounting_currency
                 equivalent_amount = accounting_amount
                 fx_basis = "Importe del movimiento contable"
+        client_name = clean_text(record.get("nombre_cliente"))
+        if event_type != "Deposito":
+            client_name = accounting_client_name(client_name, description, original_row)
+        elif client_name in {"0", "N/A"}:
+            client_name = ""
         parsed.append(
             _source_record(
                 row_number=original_row,
@@ -625,11 +649,7 @@ def parse_accounting_movements(file_name: str, content: bytes, *, allow_empty: b
                 accounting_entry=record.get("no_cmpte") if event_type != "Deposito" else "",
                 receipt=_extract_receipt(description) if event_type != "Deposito" else "",
                 employer=employer,
-                client_name=(
-                    clean_text(record.get("nombre_cliente"))
-                    or _extract_application_client_name(description)
-                    if event_type != "Deposito" else (clean_text(record.get("nombre_cliente")) if clean_text(record.get("nombre_cliente")) not in {"0", "N/A"} else "")
-                ),
+                client_name=client_name,
                 loan_number=loan_number,
                 currency=currency,
                 amount=amount,

@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -45,6 +46,34 @@ class BatchBlockTests(unittest.TestCase):
         self.assertIn("Seleccionada", payload)
         self.assertIn("Original", payload)
         self.assertNotIn("csv_content", group, "Release temporary CSV after storing each bounded block")
+
+    def test_resume_repairs_old_client_name_before_lookup_and_keeps_frozen_csv(self):
+        old_name = "ANA PEREZ N.C.USD 25.00 " + "DETALLE DEL ASIENTO " * 7
+        description = f"NOTA AL PRESTAMO 123-1 CLIENTE {old_name} -Creditos M.E."
+        row = {"source_row": 87, "client_name": old_name, "source_description": description,
+               "amount_usd": 25, "_manual_employer": "Elegida", "accounting_source_key": "original"}
+        group = {"employer": "Elegida", "event_date": "2026-12-15", "rows": [row]}
+        with patch.object(store, "insert_internal") as insert:
+            store.prepare_blocks("token", self.plan(groups=[group]), {87: {"descripcion": description}})
+        saved = json.loads(insert.call_args.kwargs["payload"])
+        csv_content = saved["groups"][0]["csv_content"].encode()
+        self.assertIn(description.encode(), csv_content)
+
+        with (patch.object(bulk, "_required_portfolio_snapshot", return_value="CUT"),
+              patch.object(bulk, "_validate_portfolio_companies"),
+              patch.object(bulk, "readable_file"), patch.object(bulk, "attach_existing_file"),
+              patch.object(bulk, "frappe") as site, patch.object(bulk, "_", side_effect=lambda text: text),
+              patch.object(bulk, "enrich_source_import_clients") as lookup):
+            site.get_doc.return_value.get_content.return_value = csv_content
+            lookup.side_effect = lambda rows: self.assertEqual(rows, [{**row, "client_name": "ANA PEREZ"}])
+            bulk._create_imports(saved, {"source_file": "ledger.xlsx", "currency": "NIO"})
+
+        lookup.assert_called_once()
+        documents = [call.args[0] for call in site.get_doc.call_args_list if isinstance(call.args[0], dict)]
+        application, attachment = documents
+        self.assertEqual(application["rows"][0]["client_name"], "ANA PEREZ")
+        self.assertEqual(application["employer"], "Elegida")
+        self.assertEqual(attachment["content"], csv_content)
 
     def test_overlap_only_skips_same_physical_rows_and_preserves_csv_positions(self):
         rows = [{"source_row": i, "amount_usd": 10, "_manual_employer": "Elegida"} for i in (2, 20, 200)]
